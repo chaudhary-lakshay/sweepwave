@@ -1,0 +1,65 @@
+# sweepwave
+
+Bedside-monitor-style **sweep waveform renderer** for Android — built for continuous
+streaming vitals (ECG / PPG / respiration), not static charts.
+
+Unlike general charting libraries (MPAndroidChart etc.), sweepwave never blocks the
+main thread: drawing happens on the data ticker thread via `SurfaceView.lockHardwareCanvas`,
+and the main thread only handles layout and lifecycle.
+
+## Features
+
+- **Sweep rendering** — fixed window, moving head with erase bar, exactly like a patient monitor. No scrolling.
+- **Off-main-thread drawing** — GPU-composited hardware canvas driven from a background ticker; zero steady-state allocation.
+- **Smoothness pipeline** (`SweepStream`):
+  - Paced leaky-bucket drain — BLE burst deliveries are metered out at the sampling rate instead of freeze-then-jump.
+  - Adaptive shared display delay — one slew-limited extra delay shared by all streams, so heads stay aligned and sustained transport lag never stalls the trace.
+  - Never-stop head — starvation flat-fill keeps the sweep moving through any gap; real data resumes at the head.
+  - Monotonic render clock — out-of-order / re-anchored timestamps can never wipe the trace or cause a false wrap.
+  - Time-based front eviction — the retained span can never exceed one window (no ghost/overlap traces after gaps).
+  - Pre-roll priming — a flat baseline is injected on (re)start so the first samples draw smoothly instead of stuttering.
+- **Timestamp calibration** (`ClockAligner`) — NTP-style minimum-filter offset with slew-limited drift tracking (sensor clocks drift; delivery delay is never negative).
+- **Per-sweep dynamic Y-rescale** — hospital-monitor auto-zoom at the sweep wrap, with noise gates, outlier holds and settle windows so transients never zoom the trace out.
+- **Signal processors** — second-order Butterworth HPF/LPF chains for respiration (0.1–0.8 Hz) and pleth (0.15–5 Hz morphology band), plus an ECG filter chain.
+
+## Usage
+
+```kotlin
+// 1. Put a SweepView in your layout (it is a SurfaceView).
+
+// 2. Create and wire a data source per stream:
+val ecg = EcgSweepStream().apply {
+    configure(SweepStream.StreamKind.ECG)
+    attach(waveformView, Color.GREEN, yMin = -1.25f, yMax = 1.25f)
+    start()
+}
+
+// 3. Feed samples from your BLE/sensor callback thread:
+val calTs = ClockAligner.alignStream(sensorTs, "CHEST", "ECG")
+ecg.feed(sampleValue, calTs)
+
+// 4. On sensor detach / teardown:
+ecg.setDetached(true)   // blanks once, stops stale trace
+ecg.stop()
+```
+
+`BandedSweepStream` covers PPG and respiration presets (dynamic band windows, artifact
+gates); subclass `SweepStream` for custom streams.
+
+## Architecture
+
+```
+sensor thread ──feed()──▶ ConcurrentLinkedQueue
+                                   │  (paced drain, display delay, flat-fill)
+ticker (Dispatchers.Default) ──▶ TraceBuffer ──render()──▶ SweepView
+                                                    (lockHardwareCanvas, caller thread)
+```
+
+## Not included (by design)
+
+Axes, grid, labels, touch/zoom/pan, multi-series-per-surface. This is a streaming
+sweep primitive, not a charting kit.
+
+## License
+
+MIT
