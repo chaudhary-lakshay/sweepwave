@@ -13,3 +13,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "sweepwave"
 include(":sweepwave")
+include(":demo")
