@@ -34,6 +34,18 @@ delay absorbs sustained lag, and flat-fill bridges genuine gaps until data retur
 - **Per-sweep dynamic Y-rescale** — hospital-monitor auto-zoom at the sweep wrap, with noise gates, outlier holds and settle windows so transients never zoom the trace out.
 - **Signal processors** — second-order Butterworth HPF/LPF chains for respiration (0.1–0.8 Hz) and pleth (0.15–5 Hz morphology band), plus an ECG filter chain.
 
+## Why not MPAndroidChart or SciChart?
+
+- **MPAndroidChart** — excellent for static/analytics charts, but it redraws via
+  main-thread `invalidate()`; continuous high-rate streaming (256 Hz ECG) stutters
+  under load, and the project is in maintenance mode. sweepwave draws off the main
+  thread by design and its whole ingest path is built around jittery BLE delivery.
+- **SciChart** — strong real-time performance, but commercially licensed. sweepwave
+  covers the bedside-monitor sweep use case with zero dependencies, MIT.
+
+If you need axes, zoom/pan, annotations or general-purpose charting, use those
+libraries — sweepwave is deliberately just the streaming sweep primitive.
+
 ## Usage
 
 ```kotlin
