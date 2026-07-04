@@ -7,7 +7,6 @@ import android.widget.Button
 import android.widget.Switch
 import io.github.chaudharylakshay.sweepwave.AmplitudeRange
 import io.github.chaudharylakshay.sweepwave.BandedSweepStream
-import io.github.chaudharylakshay.sweepwave.ClockAligner
 import io.github.chaudharylakshay.sweepwave.EcgSweepStream
 import io.github.chaudharylakshay.sweepwave.SweepStream
 import io.github.chaudharylakshay.sweepwave.SweepView
@@ -21,9 +20,10 @@ import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 /**
- * Replays synthetic vitals through the full sweepwave pipeline at the real packet
- * cadences seen from BLE chest/limb sensors (ECG 26 samples / ~101 ms, PPG 17 / ~266 ms,
- * RESP 7 / ~269 ms). Toggles simulate the transport pathologies the engine smooths over:
+ * Replays REAL captured sensor data (the .cap assets — per-sample values + calibrated
+ * timestamps logged from a live BLE chest/limb sensor session) through the full
+ * sweepwave pipeline. Packet cadence, jitter and micro-gaps come from the recorded
+ * timestamps; the toggles overlay the transport pathologies the engine smooths over:
  * bursty delivery (paced drain + adaptive delay) and dropouts (flat-fill + catch-up).
  */
 class DemoActivity : Activity() {
@@ -31,10 +31,6 @@ class DemoActivity : Activity() {
     private val ecg = EcgSweepStream()
     private val ppg = BandedSweepStream()
     private val resp = BandedSweepStream()
-
-    private val ecgSynth = EcgSynth()
-    private val ppgSynth = PlethSynth()
-    private val respSynth = RespSynth()
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var feeders: List<Job> = emptyList()
@@ -63,7 +59,6 @@ class DemoActivity : Activity() {
 
         findViewById<Switch>(R.id.swBurst).setOnCheckedChangeListener { _, on -> bursty = on }
         findViewById<Switch>(R.id.swDropout).setOnCheckedChangeListener { _, on -> dropouts = on }
-        findViewById<Switch>(R.id.swNoise).setOnCheckedChangeListener { _, on -> ecgSynth.noisy = on }
         findViewById<Button>(R.id.btnZoom).setOnClickListener { btn ->
             gainIdx = (gainIdx + 1) % gains.size
             (btn as Button).text = gains[gainIdx].first
@@ -75,9 +70,9 @@ class DemoActivity : Activity() {
         super.onResume()
         ecg.start(); ppg.start(); resp.start()
         feeders = listOf(
-            feeder("ECG", 26, 256.0) { ecg.feed(ecgSynth.next(), it) },
-            feeder("PPG", 17, 64.0) { ppg.feed(ppgSynth.next(), it) },
-            feeder("RESP", 7, 26.0) { resp.feed(respSynth.next(), it) }
+            replayFeeder("ecg.cap") { v, ts -> ecg.feed(v, ts) },
+            replayFeeder("ppg.cap") { v, ts -> ppg.feed(v, ts) },
+            replayFeeder("resp.cap") { v, ts -> resp.feed(v, ts) }
         )
     }
 
@@ -85,7 +80,6 @@ class DemoActivity : Activity() {
         feeders.forEach { it.cancel() }
         ecg.stop(); ppg.stop(); resp.stop()
         ecg.reset(); ppg.reset(); resp.reset()
-        ClockAligner.reset()
         super.onPause()
     }
 
@@ -95,33 +89,29 @@ class DemoActivity : Activity() {
     }
 
     /**
-     * Emits [batch]-sample packets on a simulated sensor clock (constant skew vs wall
-     * clock so ClockAligner has something real to learn), with optional burst latency
-     * and periodic 2 s dropouts.
+     * Streams a .cap asset on its own recorded timeline, rebased to the wall clock.
+     * Loops seamlessly: timestamps stay continuous across the wrap (offset advances by
+     * the capture span). Dropout mode discards packets (a real hole in sensor time);
+     * burst mode delays delivery (late-but-complete data), matching the two distinct
+     * failure modes the engine handles differently.
      */
-    private fun feeder(
-        stream: String,
-        batch: Int,
-        rateHz: Double,
-        push: (Double) -> Unit
-    ): Job = scope.launch {
-        val stepMs = 1000.0 / rateHz
-        val packetMs = (batch * stepMs).toLong()
-        var sensorTs = System.currentTimeMillis().toDouble() - 12_345.0
-        val startWall = System.currentTimeMillis()
-        while (true) {
-            val elapsed = System.currentTimeMillis() - startWall
-            val inDropout = dropouts && (elapsed / 1000) % 10 >= 8
-            if (!inDropout) {
-                if (bursty && Random.nextDouble() < 0.3) delay(Random.nextLong(300, 1200))
-                repeat(batch) {
-                    push(ClockAligner.alignStream(sensorTs, "DEMO", stream))
-                    sensorTs += stepMs
+    private fun replayFeeder(asset: String, push: (v: Double, ts: Double) -> Unit): Job =
+        scope.launch {
+            val cap = loadCapture(assets, asset)
+            if (cap.packets.isEmpty()) return@launch
+            var offset = System.currentTimeMillis() - cap.packets.first().ts0
+            val startWall = System.currentTimeMillis()
+            while (true) {
+                for (p in cap.packets) {
+                    val due = p.ts0 + offset
+                    val wait = due - System.currentTimeMillis()
+                    if (wait > 2) delay(wait.toLong())
+                    val elapsedSec = (System.currentTimeMillis() - startWall) / 1000
+                    if (dropouts && elapsedSec % 10 >= 8) continue
+                    if (bursty && Random.nextDouble() < 0.25) delay(Random.nextLong(300, 1200))
+                    p.vals.forEachIndexed { i, v -> push(v, due + i * cap.stepMs) }
                 }
-            } else {
-                sensorTs += batch * stepMs
+                offset += cap.spanMs
             }
-            delay(packetMs)
         }
-    }
 }
