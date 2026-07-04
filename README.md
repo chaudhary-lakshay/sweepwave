@@ -7,6 +7,18 @@ Unlike general charting libraries (MPAndroidChart etc.), sweepwave never blocks 
 main thread: drawing happens on the data ticker thread via `SurfaceView.lockHardwareCanvas`,
 and the main thread only handles layout and lifecycle.
 
+## Demo
+
+Real captured sensor data (ECG / pleth / respiration) replayed through the demo app:
+
+| Clean sweep | Transport-pathology toggles |
+|---|---|
+| ![clean sweep](docs/clean_sweep.gif) | ![burst and dropout toggles](docs/toggles_on.gif) |
+
+The right clip switches on bursty BLE delivery and periodic 2 s dropouts — the sweep
+head never stops: the paced drain meters bursts out smoothly, the adaptive display
+delay absorbs sustained lag, and flat-fill bridges genuine gaps until data returns.
+
 ## Features
 
 - **Sweep rendering** — fixed window, moving head with erase bar, exactly like a patient monitor. No scrolling.
