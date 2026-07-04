@@ -84,6 +84,12 @@ ticker (Dispatchers.Default) ──▶ TraceBuffer ──render()──▶ Sweep
 Axes, grid, labels, touch/zoom/pan, multi-series-per-surface. This is a streaming
 sweep primitive, not a charting kit.
 
+## Contributing
+
+Issues and PRs welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Issues labeled
+`good first issue` are scoped for a first contribution; the demo app replays
+bundled real sensor data, so you can work on everything without any hardware.
+
 ## License
 
 MIT
