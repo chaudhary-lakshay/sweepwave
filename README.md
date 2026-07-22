@@ -1,5 +1,9 @@
 # sweepwave
 
+[![CI](https://github.com/chaudhary-lakshay/sweepwave/actions/workflows/ci.yml/badge.svg)](https://github.com/chaudhary-lakshay/sweepwave/actions/workflows/ci.yml)
+[![JitPack](https://jitpack.io/v/chaudhary-lakshay/sweepwave.svg)](https://jitpack.io/#chaudhary-lakshay/sweepwave)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Bedside-monitor-style **sweep waveform renderer** for Android — built for continuous
 streaming vitals (ECG / PPG / respiration), not static charts.
 
