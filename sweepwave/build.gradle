@@ -1,6 +1,7 @@
 plugins {
     id 'com.android.library'
     id 'org.jetbrains.kotlin.android'
+    id 'maven-publish'
 }
 
 android {
@@ -23,6 +24,24 @@ android {
         unitTests.returnDefaultValues = true
         unitTests.all {
             it.useJUnitPlatform()
+        }
+    }
+    publishing {
+        singleVariant('release') {
+            withSourcesJar()
+        }
+    }
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            release(MavenPublication) {
+                from components.release
+                groupId = 'io.github.chaudharylakshay'
+                artifactId = 'sweepwave'
+                version = '0.1.0'
+            }
         }
     }
 }

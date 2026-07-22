@@ -46,6 +46,24 @@ delay absorbs sustained lag, and flat-fill bridges genuine gaps until data retur
 If you need axes, zoom/pan, annotations or general-purpose charting, use those
 libraries — sweepwave is deliberately just the streaming sweep primitive.
 
+## Installation
+
+Via [JitPack](https://jitpack.io) (Maven Central coming — tracked in issue #5):
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        maven { url = uri("https://jitpack.io") }
+    }
+}
+
+// module build.gradle.kts
+dependencies {
+    implementation("com.github.chaudhary-lakshay.sweepwave:sweepwave:v0.1.0")
+}
+```
+
 ## Usage
 
 ```kotlin
