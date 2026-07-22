@@ -94,12 +94,58 @@ gates); subclass `SweepStream` for custom streams.
 
 ## Architecture
 
+Three lanes, and the main thread isn't one of them:
+
+```mermaid
+flowchart LR
+    subgraph ingest["sensor / BLE callback thread"]
+        A["raw sample + sensor ts"] --> B["ClockAligner<br/>slew-limited offset"]
+        B --> C["feed(value, calTs)"]
+        C --> Q["ConcurrentLinkedQueue"]
+    end
+    subgraph ticker["ticker coroutine (Dispatchers.Default, 16 ms)"]
+        Q --> D["paced drain<br/>rate-budgeted release"]
+        D --> E["SampleFilter<br/>(ECG / resp / pleth chains)"]
+        E --> F["TraceBuffer<br/>(x = sweep phase, y = value)"]
+        F --> G["renderTrace()<br/>lockHardwareCanvas"]
+    end
+    G --> H["SweepView surface<br/>(GPU-composited)"]
+    M["main thread"] -.->|"layout + lifecycle only"| H
 ```
-sensor thread ──feed()──▶ ConcurrentLinkedQueue
-                                   │  (paced drain, display delay, flat-fill)
-ticker (Dispatchers.Default) ──▶ TraceBuffer ──render()──▶ SweepView
-                                                    (lockHardwareCanvas, caller thread)
-```
+
+**Ingest** is non-blocking: the BLE callback stamps each sample with a calibrated
+wall-clock time and enqueues. `ClockAligner` treats lateness like NTP treats delay —
+the minimum observed lateness is the best offset estimate, adopted instantly when it
+improves and otherwise slewed at ≤2 ms/s so sensor-clock drift is tracked but delivery
+jitter never yanks the timeline.
+
+**The ticker** owns everything else. Each 16 ms tick it releases queued samples against
+a display edge of `now − displayDelayMs − sharedExtraDelayMs`, maps each sample's
+timestamp to a sweep phase (`(ts − origin) mod window`), appends to the trace, and
+draws. Drawing happens on this same thread via `lockHardwareCanvas`: one clear + one
+polyline per tick, zero steady-state allocation, and the main thread never sees any
+of it.
+
+**Timestamps are the spine.** Every decision — drain gating, x-position, eviction,
+wrap detection — keys on the calibrated sample time, never on arrival time or sample
+counts. That single rule is what makes the pipeline immune to BLE's delivery pattern.
+
+### Why the trace never stutters
+
+Each transport pathology has a dedicated mechanism, and each is a pure function with
+its own unit tests:
+
+| Pathology | Mechanism |
+|---|---|
+| Packets arrive in bursts | **Paced drain** — per-tick release budget (~2× real time) meters a backlog out as smooth sweep advance instead of a freeze-then-jump |
+| Sustained lag (sensor near range edge) | **Adaptive shared delay** — one extra display delay, slewed toward observed lateness, shared by all streams so their heads stay aligned; capped at 4 s |
+| Buffer runs dry | **Flat-fill** — the head keeps advancing on a paced flat line at the last value; real data resumes at the head. The head never stops |
+| Out-of-order / re-anchored timestamps | **Monotonic render clock** — backward step is absorbed into a correction term; render time never decreases, so no ghost traces and no false wraps |
+| Gap shorter than one sweep | **Time-based eviction** — the retained span is capped below one window of *sensor* time, so a stale tail can never overlap the new head |
+| Stream (re)start | **Pre-roll priming** — a flat baseline spanning the display delay is injected so the first real samples draw immediately and the buffer starts deep |
+
+The three sweeps also share one `sweepOrigin` and one display delay, which is why
+ECG, pleth and respiration wrap in lockstep like a real bedside monitor.
 
 ## Not included (by design)
 
