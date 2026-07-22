@@ -84,7 +84,7 @@ class SweepView @JvmOverloads constructor(
      */
     fun renderTrace(buffer: TraceBuffer, lock: Any) {
         if (!surfaceReady) return
-        var n = 0
+        val n: Int
         synchronized(lock) {
             if (snapX.size < buffer.size) {
                 var cap = if (snapX.isEmpty()) 1024 else snapX.size
