@@ -154,6 +154,8 @@ sweep primitive, not a charting kit.
 
 ## Contributing
 
+Issues here are **first come, first merged**. Assignment is not reservation: if an issue is assigned to someone and you open a working PR first, yours is the one that gets merged. Commenting "I'd like to work on this" is welcome and I'll assign it, but it does not hold the issue against a PR that arrives sooner. If you want an issue, the reliable way to get it is to open the PR.
+
 Issues and PRs welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Issues labeled
 `good first issue` are scoped for a first contribution; the demo app replays
 bundled real sensor data, so you can work on everything without any hardware.
