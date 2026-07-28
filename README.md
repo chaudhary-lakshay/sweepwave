@@ -70,10 +70,26 @@ dependencies {
 
 ## Usage
 
-```kotlin
-// 1. Put a SweepView in your layout (it is a SurfaceView).
+```xml
+<!-- 1. Put a SweepView in your layout (it is a SurfaceView). -->
+<io.github.chaudharylakshay.sweepwave.SweepView
+    android:id="@+id/waveformView"
+    android:layout_width="match_parent"
+    android:layout_height="160dp"
+    android:background="#000000"
+    app:sweepStrokeColor="#00E676"
+    app:sweepStrokeWidth="2dp"
+    app:sweepWindowMs="10000"
+    app:sweepYMin="-1.25"
+    app:sweepYMax="1.25" />
+```
 
-// 2. Create and wire a data source per stream:
+Declare `xmlns:app="http://schemas.android.com/apk/res-auto"` on the layout's root
+element. Every `app:sweep*` attribute is optional and defaults to the corresponding
+`SweepView` property value.
+
+```kotlin
+// 2. Create and wire a data source per stream.
 val ecg = EcgSweepStream().apply {
     configure(SweepStream.StreamKind.ECG)
     attach(waveformView, Color.GREEN, yMin = -1.25f, yMax = 1.25f)

@@ -64,6 +64,17 @@ class SweepView @JvmOverloads constructor(
     private var snapY = FloatArray(0)
 
     init {
+        context.obtainStyledAttributes(attrs, R.styleable.SweepView, defStyleAttr, 0).run {
+            try {
+                strokeColor = getColor(R.styleable.SweepView_sweepStrokeColor, strokeColor)
+                strokeWidthPx = getDimension(R.styleable.SweepView_sweepStrokeWidth, strokeWidthPx)
+                windowMs = getInt(R.styleable.SweepView_sweepWindowMs, windowMs.toInt()).toDouble()
+                yMin = getFloat(R.styleable.SweepView_sweepYMin, yMin.toFloat()).toDouble()
+                yMax = getFloat(R.styleable.SweepView_sweepYMax, yMax.toFloat()).toDouble()
+            } finally {
+                recycle()
+            }
+        }
         (background as? ColorDrawable)?.let { clearColor = it.color }
         // A background on a SurfaceView is drawn in the WINDOW layer, over the punched hole —
         // it would fully hide the surface. Capture its color for the canvas clear, then drop it.
