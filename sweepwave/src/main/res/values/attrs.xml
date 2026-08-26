@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="SweepView">
+        <attr name="sweepStrokeColor" format="color" />
+        <attr name="sweepStrokeWidth" format="dimension" />
+        <attr name="sweepWindowMs" format="integer" />
+        <attr name="sweepYMin" format="float" />
+        <attr name="sweepYMax" format="float" />
+    </declare-styleable>
+</resources>
