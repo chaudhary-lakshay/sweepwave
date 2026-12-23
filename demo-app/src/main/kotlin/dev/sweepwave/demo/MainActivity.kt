@@ -129,6 +129,9 @@ class MainActivity:ComponentActivity() {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("SweepWave Lab", Modifier.weight(1f), style=MaterialTheme.typography.titleLarge, color=Color(0xFFE2EBF4))
             TextButton(onClick = {
+                context.startActivity(android.content.Intent(context, FilterActivity::class.java))
+            }) { Text("Filters") }
+            TextButton(onClick = {
                 context.startActivity(android.content.Intent(context, StressActivity::class.java))
             }) { Text("Stress test") }
         }

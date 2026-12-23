@@ -248,3 +248,11 @@ Portrait comparisons on the previous build used twelve synthetic ECG channels at
 | PAIRED_AA | 134243 | 86 | 195 | 2 ms |
 
 On the fixed build, LOSSLESS_HAIRLINE posted 270 frames in landscape (134328) and 269 in portrait (134359), with zero skipped publications. The final running snapshots accounted for 304,212 and 303,000 samples respectively with no missing, late or overflow samples. Both shutdown waits measured 0 ms. Twelve regularly spaced colored bands were present in both captures. The tightened spacing check was replayed against the saved row coordinates and rejected a displaced row in each negative control. This checks trace presence, not shape accuracy. Evidence directories use the prefix evidence/perf/surface-stress-20261223-. Both APK builds and the 78 core tests passed. The unsmoothed hairline changes the appearance, and the antialiased stress performance remains unresolved. No default change.
+
+
+## User-facing lab checks on Mason MGQ300, Android 14
+
+- Benchmark APK, 15 s Hairline, 12 simulated ECG channels at 1,000 Hz. Report showed 180,012 of 180,012 valid, zero missing, late or overflow, 151 of 151 updates posted and 29.9 ms p95 publication-to-post. Single run, no device rating or physical display timing implied.
+- Stop during a three-channel test showed incomplete status. New test allowed a fresh run.
+- Filters at 360 Hz showed 72 missing slots with Gap on and zero with it off. Switching to 60 Hz updated the notch option. In portrait, screenshot probes at 48, 49, 50, 51 and 52 percent of screen width found no trace in the shaded gap on either plot. Control probes at 41 and 59 percent detected trace pixels.
+- The core suite passed 83 tests. Synthetic response and continuity checks do not validate patient signals, clinical accuracy or suitability for monitoring.
