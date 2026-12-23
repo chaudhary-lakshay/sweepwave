@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -39,7 +40,7 @@ private fun example(gap: Int, mains: Int): List<GeneratedSample> {
         if ((gap == 1 && i in 504 until 576) || (gap == 2 && i in 342 until 414)) {
             sample.copy(value = Double.NaN, quality = SampleQuality.MISSING)
         } else {
-            sample.copy(value = sample.value + 0.15*sin(PI*t) + 0.06*sin(2*PI*mains*t))
+            if (mains == 0) sample else sample.copy(value = sample.value + 0.15*sin(PI*t) + 0.06*sin(2*PI*mains*t))
         }
     }
 }
@@ -65,13 +66,11 @@ private fun Comparison(back: () -> Unit) {
     var gap by rememberSaveable { mutableStateOf(1) }
     var mains by rememberSaveable { mutableStateOf(50) }
     val raw = remember(gap, mains) { example(gap, mains) }
-    val filtered = remember(raw, high, low, notch, mains) {
-        val stages = buildList {
-            if (high) add(FilterStage(Response.HIGH_PASS, 0.5))
-            if (notch) add(FilterStage(Response.NOTCH, mains.toDouble()))
-            if (low) add(FilterStage(Response.LOW_PASS, 40.0))
-        }
-        val filter = DisplayFilter(rate, stages)
+    val reference = remember(gap) { example(gap, 0) }
+    var compare by rememberSaveable { mutableStateOf(false) }
+    val mask = (if (high) 1 else 0) + (if (notch) 2 else 0) + (if (low) 4 else 0)
+    val filtered = remember(raw, mask, mains) {
+        val filter = DisplayFilter(rate, stages(mask, mains))
         raw.map(filter::process)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -96,6 +95,14 @@ private fun Comparison(back: () -> Unit) {
         }
         Text("High-pass, notch and low-pass in Hz. Turn all off to compare identical traces.",
             style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { compare = !compare }) {
+            Text(if (compare) "Hide comparison" else "Compare filters")
+        }
+        if (compare) FilterTable(reference, raw, mains, mask) { choice ->
+            high = choice and 1 != 0
+            notch = choice and 2 != 0
+            low = choice and 4 != 0
+        }
         val missing = filtered.count { it.quality == SampleQuality.MISSING }
         val interval = if (gap == 2) "0.95 to 1.15" else "1.4 to 1.6"
         Text(if (missing > 0) "$missing missing samples from $interval s. Filters restart after the gap."
@@ -160,4 +167,43 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color, mar
             drawCircle(Color.White, 3.dp.toPx(), point)
         }
     }
+}
+
+private fun stages(mask: Int, mains: Int) = buildList {
+    if (mask and 1 != 0) add(FilterStage(Response.HIGH_PASS, 0.5))
+    if (mask and 2 != 0) add(FilterStage(Response.NOTCH, mains.toDouble()))
+    if (mask and 4 != 0) add(FilterStage(Response.LOW_PASS, 40.0))
+}
+
+@Composable
+private fun FilterTable(reference: List<GeneratedSample>, raw: List<GeneratedSample>,
+    mains: Int, selected: Int, choose: (Int) -> Unit) {
+    val results = remember(reference, raw, mains) {
+        (0..7).map { measureFilter(rate, stages(it, mains), reference, raw) }
+    }
+    Text("Compare with the original synthetic signal", style = MaterialTheme.typography.titleMedium)
+    Text("RMS in mV across ${results.first()?.count ?: 0} valid samples. Tap a row to apply it.",
+        style = MaterialTheme.typography.bodySmall)
+    Text("Total compares filtered input with the original. Change measures the filter alone on the original. Noise measures remaining injected drift and hum.",
+        style = MaterialTheme.typography.bodySmall)
+    val names = listOf("Bypass", "HP", "Notch", "HP + N", "LP", "HP + LP", "N + LP", "HP + N + LP")
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        Text("Filters", Modifier.weight(1.6f))
+        for (heading in listOf("Total", "Change", "Noise")) Text(heading, Modifier.weight(1f))
+    }
+    results.forEachIndexed { i, result ->
+        val active = selected == i
+        Row(Modifier.fillMaxWidth().background(if (active) Color(0xFF184039) else Color(0xFF0A1420))
+            .clickable { choose(i) }.heightIn(min = 48.dp).padding(horizontal = 8.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(names[i], Modifier.weight(1.6f), color = if (active) accent else Color.White,
+                style = MaterialTheme.typography.labelMedium)
+            for (value in listOf(result?.total, result?.distortion, result?.residual)) {
+                Text(value?.let { "%.4f".format(java.util.Locale.US, it) } ?: "n/a",
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    Text("N = notch. Startup and gap restarts count. The columns do not add together.",
+        style = MaterialTheme.typography.bodySmall)
 }

@@ -261,3 +261,8 @@ On the fixed build, LOSSLESS_HAIRLINE posted 270 frames in landscape (134328) an
 ## Peak comparison on Mason MGQ300, Android 14
 
 Wireless ADB, benchmark build, 360 Hz fixture. Default HP 0.5 and LP 40 with 50 Hz interference and a gap between peaks showed +5.56 ms on all four peaks and -0.149, -0.185, +0.011 and -0.286 mV respectively. Moving the gap onto peak 2 suppressed only its comparison. No gap with all stages off gave zero timing and value changes on all four peaks. Verified through the app UI. Core suite passed 87 tests. These are observations for this fixture only.
+
+
+## Filter table on Mason MGQ300
+
+Benchmark build over wireless ADB. Verified eight rows with 1,009 valid slots (50 Hz, 72 missing). Selected Notch, changed to 60 Hz and No gap, and verified 1,081 valid slots. Total RMS read 0.1063 mV for notch vs 0.1142 mV for bypass. Hiding the table preserved the selection and showed zero sampled shift on all four synthetic peaks. Core tests passed 91 of 91. See the separate [desktop reference experiment](reference-comparison.md).

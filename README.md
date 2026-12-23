@@ -43,3 +43,18 @@ DisplayFilter processes one ordered regular-rate channel per instance. Preserve 
 In **Filters**, choose **No gap**, **Gap** (between peaks) or **Gap on peak** (0.95 to 1.15 seconds). Each row compares the sampled maximum in the output with the sampled maximum in the noisy input. White dots mark the values being compared. A positive time shift means a later maximum. A negative mV change means a lower maximum.
 
 The four windows are centered on known synthetic pulse locations, each extending 25 samples on either side. Timing comes from the sampled timestamps at 360 Hz, about 2.78 ms per sample. The display rounds to two decimals. It does not estimate between samples. Missing, misaligned, tied or edge maxima suppress that comparison. A complete window after a gap can still show filter restart effects. These differences measure changes to the input and do not score denoising quality or detect heartbeats.
+
+
+### Compare filter combinations
+
+Open **Filters** and tap **Compare filters**. Tap a row to apply a combination, then hide the table to inspect peaks and traces. HP is 0.5 Hz high-pass, N is a notch matching the selected 50 or 60 Hz interference, and LP is 40 Hz low-pass. Order is HP, N, LP. The original synthetic signal includes the generator's own small variations. Added interference is a 0.15 mV, 0.5 Hz sinusoid and a 0.06 mV mains tone.
+
+With original x, contaminated y and filter F, the three columns are RMS values in mV on the same valid slots.
+
+- Total measures F(y) minus x, including delay and baseline changes.
+- Change measures F(x) minus x, isolating filter effects.
+- Noise measures F(y) minus F(x), isolating the remaining injected signal.
+
+Each branch starts fresh and resets at gaps. No time alignment, baseline correction or warm-up exclusion is applied. These RMS values are not additive. The peak section separately compares against the noisy input.
+
+For an optional desktop-only experiment with an external recording, see [Reference comparison](docs/reference-comparison.md).
