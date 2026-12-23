@@ -1,5 +1,5 @@
-﻿# Build :demo-app:assembleBenchmark first. Only targets the specified Mason.
-param([Parameter(Mandatory)][string]$Serial, [switch]$FullReplay, [switch]$Tiles)
+# Build :demo-app:assembleBenchmark first. Only targets the specified Mason.
+param([Parameter(Mandatory)][string]$Serial, [switch]$FullReplay, [switch]$Tiles, [switch]$Surface)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $s = $Serial
@@ -9,7 +9,11 @@ function Test-SweepCapture($d,$n,$mode,$style) {
     $gfx = Get-Content "$d/$n-gfx.txt"
     if (!($log -match "mode=$mode style=$style stress=false cursor=false fast=false")) { throw "$n configuration mismatch" }
     if ($log -match 'AndroidRuntime.*FATAL EXCEPTION') { throw "$n crashed" }
-    if (!($log -match "SweepTiming.*mode=$mode/$style .*unique=100 ")) { throw "$n timing missing" }
+    if ($mode -eq 'surface') {
+        $posts = $log | Select-String 'SweepSurface.*posts='
+        if ($posts.Count -lt 150) {throw "$n insufficient posts"}
+        $posts | Select-Object -Last 1 | Out-Host
+    } elseif (!($log -match "SweepTiming.*mode=$mode/$style .*unique=100 ")) { throw "$n timing missing" }
     if (!($gfx -match '^Total frames rendered: [1-9]\d*')) { throw "$n no measured frames" }
     $last = $log | Select-String 'SweepStress' | Select-Object -Last 1
     if ("$last" -notmatch 'channels=3 state=RUNNING watermark=(\d+).*attempted=(\d+) committed=\d+ missing=259 late=0 overflow=0 accounted=(\d+)') {
@@ -20,6 +24,10 @@ function Test-SweepCapture($d,$n,$mode,$style) {
 $label='mason-aa-'+(Get-Date -Format yyyyMMdd-HHmmss)
 $label
 $cases='ref/full/REFERENCE','pair/full/PAIRED_AA','soft/software_view/REFERENCE','soft2/software_view/REFERENCE','pair2/full/PAIRED_AA','ref2/full/REFERENCE'
+if ($Surface) {
+    if ($Tiles -or $FullReplay) {throw 'Select one benchmark'}
+    $cases='view/full/PAIRED_AA','surface/surface/PAIRED_AA','surface2/surface/PAIRED_AA','view2/full/PAIRED_AA'
+}
 if ($Tiles) {
     if ($FullReplay) {throw 'Use -Tiles or -FullReplay separately'}
     $cases='paired/full/PAIRED_AA','opaque/full/OPAQUE_TILES','opaque2/full/OPAQUE_TILES','paired2/full/PAIRED_AA'
@@ -79,8 +87,19 @@ try{
         adb -s $s shell dumpsys gfxinfo $pkg reset | Out-Null
         if($LASTEXITCODE){throw 'gfxinfo reset failed'}
         Start-Sleep 13
+        if ($Surface) {
+            # Window gfxinfo cannot measure the separately composited SurfaceView.
+            $layers=adb -s $s shell dumpsys SurfaceFlinger --list | Where-Object {$_ -like "*$pkg*"}
+            $layers > "$d/$n-layers.txt"
+            $index=0
+            foreach($layer in $layers){
+                if ($layer -match "['\r\n]") {continue}
+                adb -s $s shell "dumpsys SurfaceFlinger --latency '$layer'" > "$d/$n-latency-$index.txt"
+                $index++
+            }
+        }
         adb -s $s shell dumpsys gfxinfo $pkg > "$d/$n-gfx.txt"
-        adb -s $s logcat --pid=$p -d -s SweepConfig:I SweepTiles:I SweepOwnerProfile:I SweepUIProfile:I SweepGCProfile:I SweepStress:I SweepTiming:I AndroidRuntime:E > "$d/$n-profile.txt"
+        adb -s $s logcat --pid=$p -d -s SweepSurface:I SweepWorkerProfile:I SweepConfig:I SweepTiles:I SweepOwnerProfile:I SweepUIProfile:I SweepGCProfile:I SweepStress:I SweepTiming:I AndroidRuntime:E > "$d/$n-profile.txt"
         if ((adb -s $s shell pidof $pkg).Trim() -ne $p) { throw "$n process changed" }
         if (!(adb -s $s shell dumpsys window | Select-String "mCurrentFocus.*$pkg")) { throw "$n lost focus" }
         Test-SweepCapture $d $n $mode $style

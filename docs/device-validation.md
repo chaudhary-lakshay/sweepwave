@@ -44,3 +44,15 @@ All three stop the benchmark on exit. Logs are under the ignored evidence/perf d
 ### Opaque tile experiment
 
 Run `./run-mason-aa.ps1 -Serial <serial> -Tiles` to install the benchmark APK, require the additional tile raster checks, then compare PAIRED_AA with OPAQUE_TILES in both orders. Use `./run-mason-rotation.ps1 -Serial <serial> -Tiles` on the installed APK for rotation, paused Scroll, return to Sweep and resume. The pixel check counts colored columns and cannot detect every seam or shape error.
+
+
+### SurfaceView experiment
+
+Use the same powered, portrait-locked Mason MGQ300. Build the benchmark APK before running the comparison. These scripts target only the benchmark package.
+
+1. Run `./run-mason-aa.ps1 -Serial <serial> -Surface`. This installs the APK and runs the raster probe, then the regular View, SurfaceView twice, and the regular View again. Each uses PAIRED_AA, three synthetic channels and the same layout. The script prints the evidence directory name.
+2. Run `./measure-mason-surface.ps1 -Directory evidence/perf/<directory-name>` on the completed capture. Check the layer names if another Android version produces an ambiguous match. Report the actual layer intervals separately from gfxinfo.
+3. Run `./run-mason-rotation.ps1 -Serial <serial> -Surface` for rotation, mode change, Home and foreground recovery. It restores portrait lock.
+4. Run `./run-mason-surface-stress.ps1 -Serial <serial>` for a 12-channel replay at 1,000 Hz per channel and a background shutdown check.
+
+The worker redraws only when the session publishes data or changes its viewport. It owns one scene, one attachment and at most one draw lease. Surface destruction wakes the worker and waits for cleanup before returning. A stalled graphics driver could delay that callback, so retain the stop-time measurements. This remains a benchmark option.

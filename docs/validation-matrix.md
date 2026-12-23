@@ -206,3 +206,30 @@ In each tiled run 4,461 of 5,400 tile draws reused existing pixels. P95 decrease
 All four samples had 259 scripted missing slots, zero late samples and no overflow. Evidence is under evidence/perf/mason-aa-20261223-103841.
 
 The device rotation run retained the same session and showed all three colors at six checkpoints. The watermark advanced from 4.8 to 13.1 seconds during rotation, held at 18.2 seconds while paused in Scroll, and reached 22.2 seconds after restoring Sweep and resuming. See evidence/perf/rotation-20261223-104042.
+
+
+## POC-07 dedicated SurfaceView worker, 23 December 2026
+
+The opt-in surface benchmark uses the shared WaveformScene, the original 1.8 px antialiased stroke, paired copying, three synthetic channels and a six-second sweep. The normal app still uses WaveformView. The worker serializes attachment, viewport changes, frame leases, hardware canvas posts and detachment. A new surface gets a new worker. No frame lease is retained between draws.
+
+### Mason MGQ300 results
+
+Final build e574df3. Each fresh launch warmed up for nine seconds. The runner waited thirteen more seconds after resetting gfxinfo, sampled SurfaceFlinger and then read gfxinfo. Window statistics and layer intervals measure different things. The View shares the app layer with controls and labels, while SurfaceView has its own waveform layer. The separate paths change which frames contribute to Android's jank statistics. Use these values as diagnostics only.
+
+| Host, in run order | gfxinfo janky frames | Presentation gap median / P95 ms | Maximum gap ms | PSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| View 1 | 144/163 (88.34%) | 99.99 / 133.35 | 166.68 | 90,515 |
+| Surface 1 | 19/174 (10.92%) | 100 / 116.70 | 133.36 | 106,616 |
+| Surface 2 | 18/167 (10.78%) | 100 / 133.33 | 150.02 | 106,157 |
+| View 2 | 146/162 (90.12%) | 99.99 / 133.35 | 166.67 | 89,964 |
+
+Each row uses the last 126 or 127 valid layer presentation timestamps. The median interval matches the 10 Hz replay schedule. Both surface runs posted 242 frames with no skipped publications. After excluding the first 100 posts, P95 time from publication to return from unlockCanvasAndPost was 19.51 and 18.77 ms. P95 lock-through-post time was 4.38 and 4.33 ms. These figures do not measure physical display latency. PSS was roughly 16 MiB higher. All cases retained expected accounting, including 259 deliberately missing ECG slots. The original 35 software raster checks, additional tile checks and 78 core tests passed. Software comparisons do not verify the separate hardware surface pixel by pixel.
+
+Evidence under evidence/perf includes mason-aa-20261223-111140 (pilot) and mason-aa-20261223-111347 (final). Keep the renderer experimental pending longer lifecycle and memory testing. In particular, shutdown must wait for any outstanding canvas post before surfaceDestroyed returns, so a graphics driver stall can still block the main thread.
+
+
+### Surface lifecycle and initial 12-channel failure
+
+In rotation-20261223-111552 the same session continued through both rotations. Scroll remained paused at 18.6 seconds. After returning to Sweep, playback advanced to 22.4 seconds. Home paused the replay at 28.2 seconds and manual resume advanced it to 34 seconds. Color checks passed at all eight checkpoints. Three observed shutdown waits were 0, 2 and 0 ms.
+
+The first 12-channel run (surface-stress-20261223-111718) failed. PAIRED_AA posted 85 frames and skipped 178 publications. The last post took 1,018 ms and no shutdown line appeared in the three-second capture window. All 317,544 attempted samples were accounted for at the last running snapshot. The process was force-stopped by the harness. Sample accounting and rendering must be checked separately.

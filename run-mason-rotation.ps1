@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory)][string]$Serial, [switch]$Tiles)
+param([Parameter(Mandatory)][string]$Serial, [switch]$Tiles, [switch]$Surface)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $s=$Serial
@@ -70,7 +70,7 @@ function Read-SweepState($label,$expected){
     Start-Sleep 6
     Assert-SweepFocus
     if((adb -s $s shell pidof $pkg).Trim() -ne $p){throw 'process changed'}
-    $log=adb -s $s logcat --pid=$p -d -s SweepConfig:I SweepLifecycle:I SweepOwnerProfile:I SweepStress:I AndroidRuntime:E
+    $log=adb -s $s logcat --pid=$p -d -s SweepSurface:I SweepConfig:I SweepLifecycle:I SweepOwnerProfile:I SweepStress:I AndroidRuntime:E
     $log > "$d/$label.txt"
     $last=$log | Select-String 'SweepStress' | Select-Object -Last 1
     if("$last" -notmatch "state=$expected watermark=(\d+)"){throw "$label $last"}
@@ -84,8 +84,10 @@ function Read-SweepState($label,$expected){
 try{
     adb -s $s shell input keyevent KEYCODE_WAKEUP
     adb -s $s shell am force-stop $pkg
-    $style=if($Tiles){'OPAQUE_TILES'}else{'REFERENCE'}
-    adb -s $s shell am start -W -n "$pkg/dev.sweepwave.demo.MainActivity" --es trace_style $style --ez profile true | Out-Null
+    if($Tiles -and $Surface){throw 'choose one renderer'}
+    $mode=if($Surface){'surface'}else{'full'}
+    $style=if($Surface){'PAIRED_AA'}elseif($Tiles){'OPAQUE_TILES'}else{'REFERENCE'}
+    adb -s $s shell am start -W -n "$pkg/dev.sweepwave.demo.MainActivity" --es benchmark_mode $mode --es trace_style $style --ez profile true | Out-Null
     $p=(adb -s $s shell pidof $pkg).Trim()
     $a=Read-SweepState first RUNNING
     adb -s $s shell wm user-rotation lock 1
@@ -97,8 +99,9 @@ try{
     adb -s $s shell wm user-rotation lock 0
     $e=Read-SweepState portrait PAUSED
     if($e -ne $c -or (Get-SweepUI) -notmatch 'text="Sweep"'){throw 'pause or mode changed'}
-    if($Tiles){
-        if(!(Select-String -Quiet 'SweepConfig.*style=OPAQUE_TILES' "$d/portrait.txt")){throw 'tile style not active'}
+    if($Surface -or $Tiles){
+        if($Surface -and !(Select-String -Quiet 'SweepConfig.*mode=surface style=PAIRED_AA' "$d/portrait.txt")){throw 'surface not active'}
+        if($Tiles -and !(Select-String -Quiet 'SweepConfig.*style=OPAQUE_TILES' "$d/portrait.txt")){throw 'tile style not active'}
         Press-SweepButton Sweep
         if((Get-SweepUI) -notmatch 'text="Scroll"'){throw 'did not return to sweep'}
         Test-SweepPixels 'back-to-sweep'
@@ -110,6 +113,18 @@ try{
     if($ids.Count -lt 3 -or @($ids | Select-Object -Unique).Count -ne 1){throw 'session mismatch'}
     $profiles=Get-Content "$d/resumed.txt" | ForEach-Object {if($_ -match 'builds=(\d+)'){[long]$Matches[1]}}
     if ($profiles.Count -lt 3 -or $profiles[-1] -le $profiles[0]){throw 'frames stopped'}
+    if ($Surface) {
+        adb -s $s shell input keyevent KEYCODE_HOME
+        Start-Sleep 3
+        adb -s $s shell am start -W -n "$pkg/dev.sweepwave.demo.MainActivity" --activity-single-top | Out-Null
+        $g=Read-SweepState returned PAUSED
+        Press-SweepButton Resume
+        $h=Read-SweepState foreground RUNNING
+        if($h -le $g){throw 'background resume stalled'}
+        $stops=Get-Content "$d/foreground.txt" | Select-String 'SweepSurface.*stopped waitMs='
+        if($stops.Count -lt 3){throw 'missing worker shutdown'}
+        $stops | Out-Host
+    }
     'ROTATION PASS'
 }finally{
     adb -s $s shell wm user-rotation lock 0
