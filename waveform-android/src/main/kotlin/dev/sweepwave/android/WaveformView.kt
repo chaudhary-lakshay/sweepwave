@@ -19,11 +19,8 @@ class WaveformView(context: Context, private val session: ReplaySession, private
     private var token: Attachment? = null
     private var mode = ViewMode.SWEEP
     private var configured = false
-    private val staticGrid=StaticGrid()
+    private val scene=WaveformScene(session,resources.displayMetrics.density,traceStyle,profileEnabled,showGrid,showTrace,gridBackend)
     private val metrics=timingName?.let{DrawMetrics(it)}
-    private var profFrames=0L
-    private var profTotal=0L
-    private var profLabelsGrid=0L
     private var seenVersion = -1L
     private val poll = object:Runnable {
         override fun run() {
@@ -36,15 +33,6 @@ class WaveformView(context: Context, private val session: ReplaySession, private
             postDelayed(this,if(forceRedraw)100 else 25)
         }
     }
-    private val painters = session.plan.channels.map { c ->
-        val count = c.timeline.rate.ceilSamples(6*NS_PER_SECOND).toInt()+3
-        WaveformPainter(4*count+4,traceStyle,profileEnabled)
-    }
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val backgroundColor = Color.rgb(16, 25, 36)
-    private val colors = intArrayOf(Color.rgb(92, 228, 171), Color.rgb(102, 197, 250), Color.rgb(249, 197, 107))
-    private val labelHeight = (26 * resources.displayMetrics.density).toInt().coerceAtLeast(20)
-    private val gap = (8 * resources.displayMetrics.density).toInt().coerceAtLeast(4)
     init {
         contentDescription = "Three synthetic educational waveforms: ECG, pleth and respiration"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -61,7 +49,7 @@ class WaveformView(context: Context, private val session: ReplaySession, private
     }
     override fun onDetachedFromWindow() {
         removeCallbacks(poll)
-        staticGrid.clear()
+        scene.clear()
         token?.let { session.detach(it) }
         token = null; configured = false
         super.onDetachedFromWindow()
@@ -70,23 +58,14 @@ class WaveformView(context: Context, private val session: ReplaySession, private
         super.onSizeChanged(w,h,oldw,oldh)
         configureForSize()
     }
-    private fun plotHeight() = (height - gap * (session.plan.channels.size + 1)) /
-        session.plan.channels.size - labelHeight
     private fun configureForSize() {
         if (!isAttachedToWindow) return
-        val w=width-2*gap
-        val h=plotHeight()
-        if (w !in 2..4096 || h !in 1..4096) {
-            token?.let { session.detach(it) }; token=null; configured=false; return
-        }
-        val views=session.plan.channels.associate { c ->
-            val (lo,hi)=when(c.kind) {
-                SignalKind.ECG -> -0.5 to 1.3
-                SignalKind.PLETH -> 0.0 to 1.2
-                SignalKind.IMPEDANCE_RESP -> -1.0 to 1.0
-            }
-            c.id to Viewport(mode,w,h,6*NS_PER_SECOND,lo,hi,
-                if(mode==ViewMode.SWEEP) 300_000_000L else 0)
+        val views=scene.viewports(width,height,mode)
+        if (views == null) {
+            token?.let { session.detach(it) }
+            token=null
+            configured=false
+            return
         }
         try {
             val a=token
@@ -100,22 +79,68 @@ class WaveformView(context: Context, private val session: ReplaySession, private
         super.onDraw(canvas)
         val save = canvas.save()
         canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
-        paint.style=Paint.Style.FILL; paint.color=backgroundColor
-        canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),paint)
+        canvas.drawColor(scene.backgroundColor)
         val a=token
         if(renderEnabled && configured && a!=null) {
             session.acquire(a)?.use { lease ->
-                if(metrics!=null)metrics.draw(this,lease){drawChannels(canvas,lease)}
-                else drawChannels(canvas,lease)
+                if(metrics!=null)metrics.draw(this,lease){scene.drawChannels(canvas,lease)}
+                else scene.drawChannels(canvas,lease)
             }
         }
         canvas.restoreToCount(save)
         // Only a changed publication requests a new draw.
     }
-    private fun drawChannels(canvas:Canvas,lease:DrawLease) {
+
+}
+
+/** One renderer per host. Mutable paint and geometry buffers never cross rendering threads. */
+internal class WaveformScene(
+    private val session: ReplaySession,
+    density: Float,
+    private val traceStyle: TraceStyle,
+    private val profileEnabled: Boolean,
+    private val showGrid: Boolean = true,
+    private val showTrace: Boolean = true,
+    private val gridBackend: String = "reference",
+    private val profileTag: String = "SweepUIProfile"
+) {
+    private val staticGrid = StaticGrid()
+    fun clear() = staticGrid.clear()
+    private var profFrames=0L
+    private var profTotal=0L
+    private var profLabelsGrid=0L
+    private val painters = session.plan.channels.map { c ->
+        val count = c.timeline.rate.ceilSamples(6*NS_PER_SECOND).toInt()+3
+        WaveformPainter(4*count+4,traceStyle,profileEnabled)
+    }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val backgroundColor = Color.rgb(16, 25, 36)
+    private val colors = intArrayOf(Color.rgb(92, 228, 171), Color.rgb(102, 197, 250), Color.rgb(249, 197, 107))
+    private val labelHeight = (26 * density).toInt().coerceAtLeast(20)
+    private val gap = (8 * density).toInt().coerceAtLeast(4)
+    private fun plotHeight(height:Int) = (height - gap * (session.plan.channels.size + 1)) /
+        session.plan.channels.size - labelHeight
+    fun viewports(width:Int, height:Int, mode:ViewMode): Map<String,Viewport>? {
+        val w=width-2*gap
+        val h=plotHeight(height)
+        // The 300 ms sweep erase band must occupy at least one pixel of the 6 s window.
+        if (w !in 2..4096 || h !in 1..4096 || (mode == ViewMode.SWEEP && w < 20)) {
+            return null
+        }
+        return session.plan.channels.associate { c ->
+            val (lo,hi)=when(c.kind) {
+                SignalKind.ECG -> -0.5 to 1.3
+                SignalKind.PLETH -> 0.0 to 1.2
+                SignalKind.IMPEDANCE_RESP -> -1.0 to 1.0
+            }
+            c.id to Viewport(mode,w,h,6*NS_PER_SECOND,lo,hi,
+                if(mode==ViewMode.SWEEP) 300_000_000L else 0)
+        }
+    }
+    fun drawChannels(canvas:Canvas,lease:DrawLease) {
         val start=if(profileEnabled)System.nanoTime() else 0L
         val status=session.status()
-        val rowHeight=plotHeight()+labelHeight
+        val rowHeight=lease.meta(0).viewport.height+labelHeight
         for(i in 0 until lease.channels()) {
             val channelStart=if(profileEnabled)System.nanoTime() else 0L
             val m=lease.meta(i)
@@ -154,7 +179,7 @@ class WaveformView(context: Context, private val session: ReplaySession, private
                     "frames=$profFrames refreshed=" + painters.sumOf { it.tilesRefreshed } +
                         " reused=" + painters.sumOf { it.tilesReused })
                 val p=painters.map{it.profile()}
-                android.util.Log.i("SweepUIProfile","frames=$profFrames totalNs=$profTotal labelsGridNs=$profLabelsGrid copies=${p.sumOf{it.copies}} copyNs=${p.sumOf{it.copyNs}} reduceNs=${p.sumOf{it.reduceNs}} maskNs=${p.sumOf{it.maskNs}} traceSubmitNs=${p.sumOf{it.traceNs}} overlayNs=${p.sumOf{it.overlayNs}}")
+                android.util.Log.i(profileTag,"frames=$profFrames totalNs=$profTotal labelsGridNs=$profLabelsGrid copies=${p.sumOf{it.copies}} copyNs=${p.sumOf{it.copyNs}} reduceNs=${p.sumOf{it.reduceNs}} maskNs=${p.sumOf{it.maskNs}} traceSubmitNs=${p.sumOf{it.traceNs}} overlayNs=${p.sumOf{it.overlayNs}}")
             }
         }
     }

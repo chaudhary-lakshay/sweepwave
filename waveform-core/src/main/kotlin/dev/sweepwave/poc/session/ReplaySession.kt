@@ -62,7 +62,7 @@ class DrawLease internal constructor(
 }
 
 /** A single serialized owner, three preallocated frame groups and one reusable input per channel.
- * Android must acquire/draw/release and attach/detach on its main thread.
+ * Each Android renderer serializes attach, acquire, draw, release and detach on one thread.
  * No UI callbacks are invoked under the gate, or required to advance samples.
  */
 class ReplaySession(

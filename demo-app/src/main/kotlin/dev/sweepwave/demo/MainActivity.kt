@@ -58,7 +58,7 @@ class MainActivity:ComponentActivity() {
         val cursorPlanner=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("cursor_planner",false)
 
         val scenario=if(BuildConfig.BUILD_TYPE=="benchmark")
-            intent.getStringExtra("benchmark_mode")?.takeIf{it in setOf("full","engine","geometry","draw","no_grid","grid_only","cached_grid","batched_grid","software_view")} ?: "full"
+            intent.getStringExtra("benchmark_mode")?.takeIf{it in setOf("full","engine","geometry","draw","no_grid","grid_only","cached_grid","batched_grid","software_view","surface")} ?: "full"
             else "full"
         if(BuildConfig.BUILD_TYPE=="benchmark")
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -143,6 +143,12 @@ class MainActivity:ComponentActivity() {
         }
         if(scenario=="engine") {
             Box(Modifier.weight(1f).fillMaxWidth())
+        } else if (scenario == "surface") {
+            AndroidView(
+                factory = { dev.sweepwave.android.WaveformSurface(it, session, traceStyle, profile) },
+                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                update = { it.setMode(mode) }
+            )
         } else {
             AndroidView(factory={WaveformView(it,session,scenario!="geometry",scenario=="draw",traceStyle,scenario!="no_grid",scenario!="grid_only",
                 when(scenario){"cached_grid"->"cached";"batched_grid"->"batched";else->"reference"},
