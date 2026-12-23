@@ -125,7 +125,13 @@ class MainActivity:ComponentActivity() {
     }
     Column(Modifier.fillMaxSize().background(Color(0xFF101924)).safeDrawingPadding().padding(12.dp),
         verticalArrangement=Arrangement.spacedBy(6.dp)) {
-        Text("SweepWave Lab",style=MaterialTheme.typography.headlineSmall,color=Color(0xFFE2EBF4))
+        val context = androidx.compose.ui.platform.LocalContext.current
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("SweepWave Lab", Modifier.weight(1f), style=MaterialTheme.typography.titleLarge, color=Color(0xFFE2EBF4))
+            TextButton(onClick = {
+                context.startActivity(android.content.Intent(context, StressActivity::class.java))
+            }) { Text("Stress test") }
+        }
         Text("SYNTHETIC DATA • EDUCATIONAL ONLY",color=Color(0xFFFFCD83),style=MaterialTheme.typography.labelMedium)
         Text("Not for patient monitoring or diagnosis.",color=Color(0xFFB8C7D5),style=MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
