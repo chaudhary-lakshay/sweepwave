@@ -59,13 +59,18 @@ object RasterProbe {
             (20L..23L).map{Fault("test",it,FaultKind.DROP)},cursorPlanner=cursor)
         val baseline=if(cursor)ReplaySession(ReplayPlan(listOf(c)),MonotonicClock{clock.get()},17,
             (20L..23L).map{Fault("test",it,FaultKind.DROP)}) else null
-        val styles=listOf(TraceStyle.REFERENCE,TraceStyle.HAIRLINE_NO_AA,TraceStyle.RANGE_HAIRLINE,TraceStyle.LOSSLESS_HAIRLINE)
+        val styles=listOf(TraceStyle.REFERENCE,TraceStyle.HAIRLINE_NO_AA,TraceStyle.RANGE_HAIRLINE,TraceStyle.LOSSLESS_HAIRLINE,TraceStyle.PAIRED_AA)
         val painters=styles.associateWith{WaveformPainter(2000,it)}
         val a=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888)
         val b=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888)
         val actual=IntArray(W*H);val expected=IntArray(W*H)
         var frames=0;var erased=0;var gapChecks=0;var wrapChecks=0;var gridChecks=0;var gridPixels=0L
         val gridProbe=dev.sweepwave.android.GridRasterProbe()
+        val tiled = WaveformPainter(2000,TraceStyle.OPAQUE_TILES)
+        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color=Color.rgb(39,53,67)
+            strokeWidth=1f
+        }
         try {
             val vp=Viewport(ViewMode.SWEEP,W,H,4*sec,-1.0,1.3,300_000_000)
             val token=s.attach(mapOf(c.id to vp))
@@ -92,6 +97,52 @@ object RasterProbe {
                     }
                     try {
                     val m=l.meta(0)
+                    // Reuse one cache across wraps and the gap. The reference never sees tiles.
+                    a.eraseColor(bg)
+                    b.eraseColor(bg)
+                    val expectedCanvas = Canvas(b)
+                    for (j in 0..4) {
+                        val y = H*j/4f
+                        expectedCanvas.drawLine(0f,y,W.toFloat(),y,gridPaint)
+                    }
+                    for (j in 0..6) {
+                        val x = W*j/6f
+                        expectedCanvas.drawLine(x,0f,x,H.toFloat(),gridPaint)
+                    }
+                    reference(expectedCanvas,referenceLease ?: l,TraceStyle.REFERENCE)
+                    tiled.draw(Canvas(a),l,0,Paint(),fg,bg,grid=true)
+                    a.getPixels(actual,0,W,0,0,W,H)
+                    b.getPixels(expected,0,W,0,0,W,H)
+                    val differences = actual.indices.count { actual[it] != expected[it] }
+                    check(differences == 0) { "tile differences=$differences t=$target first=" +
+                        actual.indices.first { actual[it] != expected[it] } }
+                    // Repeat the same lease without a grid, then restore it. Both transitions
+                    // must invalidate the backing even though the frame identity is unchanged.
+                    a.eraseColor(bg)
+                    tiled.draw(Canvas(a),l,0,Paint(),fg,bg,grid=false)
+                    b.eraseColor(bg)
+                    reference(Canvas(b),referenceLease ?: l,TraceStyle.REFERENCE)
+                    a.getPixels(actual,0,W,0,0,W,H)
+                    b.getPixels(expected,0,W,0,0,W,H)
+                    check(actual.contentEquals(expected)) { "grid toggle mismatch at $target" }
+                    tiled.draw(Canvas(a),l,0,Paint(),fg,bg,grid=true)
+                    val before = tiled.tilesRefreshed
+                    a.eraseColor(bg)
+                    tiled.draw(Canvas(a),l,0,Paint(),fg,bg,grid=true)
+                    check(tiled.tilesRefreshed == before) { "unchanged tiles rebuilt" }
+                    a.getPixels(actual,0,W,0,0,W,H)
+                    b.eraseColor(bg)
+                    for (j in 0..4) {
+                        val y = H*j/4f
+                        expectedCanvas.drawLine(0f,y,W.toFloat(),y,gridPaint)
+                    }
+                    for (j in 0..6) {
+                        val x = W*j/6f
+                        expectedCanvas.drawLine(x,0f,x,H.toFloat(),gridPaint)
+                    }
+                    reference(expectedCanvas,referenceLease ?: l,TraceStyle.REFERENCE)
+                    b.getPixels(expected,0,W,0,0,W,H)
+                    check(actual.contentEquals(expected)) { "cached redraw mismatch at $target" }
                     for(style in styles) {
                         a.eraseColor(bg);b.eraseColor(bg)
                         painters.getValue(style).draw(Canvas(a),l,0,Paint(),fg,bg)
@@ -120,7 +171,9 @@ object RasterProbe {
                     }finally{referenceLease?.close()}
                 }
             }
-            return "PASS frames=$frames cursor=$cursor erasedColumns=$erased gapChecks=$gapChecks wrapChecks=$wrapChecks gridChecks=$gridChecks gridPixels=$gridPixels"
+            check(tiled.tilesRefreshed > 0 && tiled.tilesReused > 0) { "tile reuse not exercised" }
+            Log.i(TAG,"opaque comparisons=7 refreshed=" + tiled.tilesRefreshed + " reused=" + tiled.tilesReused)
+            return "PASS frames=$frames cursor=$cursor erasedColumns=$erased gapChecks=$gapChecks wrapChecks=$wrapChecks gridChecks=$gridChecks gridPixels=$gridPixels opaque=7 reused=" + tiled.tilesReused
         } finally {
             gridProbe.clear();a.recycle();b.recycle()
             try{check(s.requestShutdown().await(6000).outcome==CloseOutcome.CLOSED)}

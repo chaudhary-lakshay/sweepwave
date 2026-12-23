@@ -53,6 +53,31 @@ class SessionTest {
             acquire(s,b).use { assertEquals(b.generation,it.meta(0).identity.attachment) }
         } finally { old.close() }
     }
+    @Test fun pausedReplaySurvivesNewViewportAndResumesFromSameEpoch() = setup { s, clock ->
+        val portrait = s.attach(view(300))
+        assertEquals(Outcome.APPLIED, s.submit(Control.START).await(3000))
+        clock.ms(1200)
+        waitFor { s.status().watermarkNs == 700_000_000L }
+        assertEquals(Outcome.APPLIED, s.submit(Control.PAUSE).await(3000))
+        val paused = s.status()
+        assertEquals(Outcome.APPLIED, s.detach(portrait).await(3000))
+        clock.ms(3000)
+        val landscape = s.attach(view(600))
+        acquire(s, landscape).use {
+            val frame = it.meta(0)
+            assertEquals(600, frame.viewport.width)
+            assertEquals(landscape.generation, frame.identity.attachment)
+            assertEquals(paused.epoch, frame.identity.epoch)
+            assertEquals(paused.watermarkNs, frame.watermarkNs)
+        }
+        assertNull(s.acquire(portrait))
+        assertEquals(EngineState.PAUSED, s.status().state)
+        assertEquals(Outcome.APPLIED, s.submit(Control.RESUME).await(3000))
+        clock.ms(200)
+        waitFor { s.status().watermarkNs == 900_000_000L }
+        assertEquals(paused.epoch, s.status().epoch)
+    }
+
     @Test fun configureInvalidatesAndFramesCannotRegress()=setup { s,c ->
         val a=s.attach(view());s.submit(Control.START).await(3000)
         c.ms(600);waitFor{s.status().watermarkNs>=0}
@@ -85,7 +110,10 @@ class SessionTest {
         val c=Clock();val s=ReplaySession(plan(),c)
         val a=s.attach(view());val lease=acquire(s,a)
         try {
-            val r=s.requestShutdown();assertSame(r,s.requestShutdown())
+            assertEquals(false, s.isClosing)
+            val r=s.requestShutdown()
+            assertEquals(true, s.isClosing)
+            assertSame(r,s.requestShutdown())
             assertFalse(r.isDone);assertEquals(Outcome.CLOSED,s.submit(Control.START).await(100))
             assertNull(s.acquire(a))
             lease.close();assertEquals(CloseOutcome.CLOSED,r.await(3000).outcome)

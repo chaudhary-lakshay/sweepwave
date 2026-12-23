@@ -118,3 +118,91 @@ Added three tests: actual TraceStore ring wrap/eviction and reused SnapshotBuffe
 ## POC-07 accelerated retention regression and device handoff — 11 Dec 2026 (OPEN)
 
 Samsung now AC powered; 12% initially, 13% on final check. Existing conservative 30% powered guard retained; no device APK install or benchmark. Added actual SessionEngine fake-clock accelerated replay test, no faults: normal 360/125/50Hz three-channel profile 600 seconds logical time, 321003 committed, 6005 clock steps, 183 retention snapshots checked; stress twelve 1000Hz channels 60 seconds logical time, 720012 committed, 605 steps, 84 retention snapshots checked. Both reach ENDED, exact expected committed slots and attempted/accounted equality checked each step, zero missing/late/overflow, pending empty at end, bounded 30s retention, evictions and first/last sequence exact, tail sample equals deterministic generator. Total 1041015 committed slots. Host wall times 86/112ms as logged by test, not throughput benchmark or actual-device endurance. Fresh 77/77 JVM tests, Gradle exit 0. README updated from obsolete POC01 scope; docs/device-validation.md records controlled test handoff and remaining gates, no unapproved quantitative acceptance targets. No code change beyond test; benchmark APK from prior build unchanged. Evidence evidence/perf/host-endurance/test.log and exit.txt, EngineTest XML system-out. Next physical step: charge to >=30%, run prepared cursor A/B/raster script; rotation, hardware raster, real endurance, integrated review and acceptance still open. No commit/push/publication.
+
+
+## POC-07 Mason MGQ300 measurements, 23 December 2026
+
+Android 14, USB, 1200 x 1920 at 60 Hz. The three-channel demo generates ECG at 360 Hz, pleth at 125 Hz and respiration at 50 Hz. ECG drops seven 37-sample chunks by design. The display updates at about 10 Hz. Android gfxinfo describes window frames, including Compose. Jank percentages do not measure sample loss or missed waveform updates.
+
+### Rendering
+
+The initial isolation run measured 17 ms median for engine and UI alone, 18 ms for grid alone and 48 ms for reference traces without the grid. Removing the grid and keeping a thin antialiased stroke produced 57 ms. Disabling smoothing on the thin stroke gave 17 ms, with different edge appearance. These are single runs.
+
+The next experiment held the grid, planner, 1.8 px stroke and antialiasing constant. It compared the original renderer, paired primitive copying plus exact erase ranges, and a software layer on WaveformView. Each fresh launch had a nine-second warmup and a 13-second gfxinfo measurement. The second pass reversed the order.
+
+| Variant | Median ms | P95 ms | Janky frames | UI drawing ms per update |
+| --- | --- | --- | --- | --- |
+| Reference | 40 / 48 | 77 / 81 | 134 of 147 / 137 of 152 | 2.65 / 2.80 |
+| PAIRED_AA | 38 / 38 | 77 / 77 | 138 of 156 / 136 of 156 | 1.48 / 1.36 |
+| Software layer | 53 / 53 | 97 / 97 | 133 of 146 / 133 of 146 | 39.03 / 36.58 |
+
+UI drawing is cumulative drawChannels wall time divided by 200 draws, including warmup. Erase mask calculation fell from about 1.27 ms to 0.021 ms per draw. Frame deadlines still suffer. Keep the reference default. Profile RenderThread and GPU submission in a system trace before choosing a backend. Neither changing the stroke nor moving to a software layer is justified by these results.
+
+The software raster probe passed all 35 comparisons at seven watermarks across five styles with cursor enabled. This includes the new paired style, gap, erase and wrap checks at 397 x 151. It does not establish hardware pixel equivalence. Both APK variants built and all 77 core tests passed.
+
+### Lifecycle
+
+Portrait to landscape and back recreated the view at 1160 x 1438, 1830 x 728 and 1160 x 1438. Each recreation restarted replay in the same process. Home and return left replay paused at 6.9 seconds. Tapping Resume advanced it to 11.4 seconds. The original portrait lock was restored. Decide if rotation should preserve playback before changing this behavior.
+
+### Reproduction
+
+Build the benchmark APK from this checkout. In Windows PowerShell run `./run-mason-aa.ps1 -Serial <Mason-USB-serial>` for the six timing cases. Add `-FullReplay` for the two-minute paired replay instead. Both runs install only the benchmark package, run a software raster check first and stop the app on exit. Use the powered test tablet and keep the app visible.
+
+Local evidence under `evidence/perf/` includes `mason-isolate-101204`, `mason-aa-20261223-101413`, `mason-life-101700` and `mason-replay-101743`. The recorded runs used the test commands before consolidation. The final script adds end-of-run focus and process checks. The capture validator was checked against the saved profiles.
+
+### Complete two-minute synthetic replay
+
+PAIRED_AA reached ENDED at 120 seconds with zero remaining lag. All 63,944 attempted samples were accounted for. The 64,203 committed slots include exactly 259 scripted missing samples. Late and overflow counts were zero. PSS went from 83,581 to 96,076 KiB. This single replay cannot establish long-term memory stability. Bounded telemetry recorded zero skipped grid updates or skipped publications in the first 300 unique updates after warmup. It stops collecting at that point. Multi-cycle endurance, hardware visual checks and frame performance remain open.
+
+
+## POC-07 rotation and Perfetto follow-up, 23 December 2026
+
+### Rotation fix
+
+The earlier restart on rotation was reproduced and fixed. A ViewModel now owns the replay, keeping the same session through configuration changes. The view detaches and reattaches with a fresh viewport. Sweep/Scroll mode uses saved instance state. Leaving the app still pauses playback. A new process starts a new synthetic replay.
+
+The final Mason run retained one session. The replay watermark advanced from 4.8 s in portrait to 13.3 s in landscape. Pausing in Scroll mode held it at 18.7 s on return to portrait, then Resume advanced it to 25.6 s. In-memory screen samples detected all three trace colors across multiple columns at each of five checkpoints. This smoke check detects blank traces but cannot verify the accuracy of every pixel. The original portrait lock was restored. The software raster probe passed 35 comparisons. The core suite passed 78 tests including a paused reattachment regression. Both APK variants built.
+
+### RenderThread measurements
+
+One 10-second Perfetto trace per setting on the Mason MGQ300, after nine seconds of warmup. Three channels, full grid, original copy and mask logic, ART speed compilation. All values below are milliseconds. Slice means are computed with docs/render-timing.sql. GPU wait can overlap other stages. It is not direct GPU execution time.
+
+| Stroke | Smoothing | Main draw mean | RenderThread draw mean | GPU wait mean | Window median / P95 | Janky frames |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1.8 px | On | 5.24 | 33.57 | 8.05 | 42 / 81 | 93.80% |
+| 1.8 px | Off | 5.40 | 32.97 | 9.09 | 40 / 77 | 93.89% |
+| Hairline | On | 5.95 | 37.62 | 8.09 | 44 / 77 | 93.44% |
+| Hairline | Off | 5.24 | 13.90 | 5.80 | 25 / 36 | 93.55% |
+
+Only the combined change lowered RenderThread time substantially. The window still missed most deadlines. Retain the original appearance. A future experiment should reduce the number of unchanged segments submitted to RenderThread and compare boundaries against the reference before considering a default change. Perfetto v60 reported 19 to 41 dropped negative timestamps per trace. Treat the comparisons as directional. Tracing overhead, one run per style and different sample counts limit precision.
+
+Local evidence under evidence/perf/ includes mason-trace-102106 (exploratory), mason-trace-102442 (four stroke variants) and rotation-20261223-102715 (final rotation run). Keep raw system traces local because they include other process names and scheduling events.
+
+
+### Repeat replay
+
+The paired antialiased renderer completed two 120-second runs in one process via the Restart button. Each run accounted for 63,944 attempted samples, committed 64,203 slots including exactly 259 injected missing samples, and ended with zero late samples, overflow and lag. End-of-run PSS readings were 80,588 and 82,645 KiB, about 2.0 MiB apart. Two runs do not establish long-term stability. See evidence/perf/replay-repeat-20261223-102811. The benchmark was stopped and portrait lock verified.
+
+
+## POC-07 opaque sweep tiles, 23 December 2026
+
+The OPAQUE_TILES experiment uses the same 1.8 px antialiased stroke, paired primitive copy, erase ranges and original sample resolution as PAIRED_AA. In sweep mode it redraws changed 128 px tiles against the opaque background with the grid included. Erase and cursor overlays are drawn last. Scroll mode and plots exceeding the 3 MiB per-channel bitmap budget use direct drawing. This limit excludes primitive arrays and GPU copies.
+
+The independent software reference passed seven additional waveform and grid comparisons at 397 x 151, including wrap and gap checkpoints. Each checkpoint also checked grid removal and unchanged-frame redraw. The seven checkpoints are separate from the original 35 raster comparisons. The probe is not proof of GPU pixel equivalence. Both builds passed, as did 78 core tests.
+
+### Mason MGQ300 timing
+
+Three synthetic channels, full grid, speed-compiled benchmark APK. Each case used a fresh launch, nine seconds of warmup and thirteen seconds of gfxinfo measurement. Values below follow execution order. UI drawing is cumulative drawChannels time divided by the first 200 draws including warmup. PSS was sampled at the end of each case.
+
+| Case | Median ms | P95 ms | Janky frames | UI ms/draw | PSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Paired 1 | 38 | 73 | 141/156 | 1.25 | 91,029 |
+| Tiles 1 | 42 | 65 | 145/157 | 17.97 | 96,719 |
+| Tiles 2 | 44 | 61 | 139/148 | 17.79 | 97,219 |
+| Paired 2 | 38 | 89 | 138/155 | 1.20 | 87,840 |
+
+In each tiled run 4,461 of 5,400 tile draws reused existing pixels. P95 decreased but both medians and memory increased. The number of slow UI thread frames rose from 2 and 16 to 132 and 129. Keep this experiment off by default. Before another implementation, measure primitive lookup, bitmap rasterization and upload separately. Avoid assuming that a higher reuse rate guarantees faster presentation.
+
+All four samples had 259 scripted missing slots, zero late samples and no overflow. Evidence is under evidence/perf/mason-aa-20261223-103841.
+
+The device rotation run retained the same session and showed all three colors at six checkpoints. The watermark advanced from 4.8 to 13.1 seconds during rotation, held at 18.2 seconds while paused in Scroll, and reached 22.2 seconds after restoring Sweep and resuming. See evidence/perf/rotation-20261223-104042.

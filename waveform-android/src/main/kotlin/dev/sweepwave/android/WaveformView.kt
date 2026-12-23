@@ -130,9 +130,11 @@ class WaveformView(context: Context, private val session: ReplaySession, private
             canvas.translate(gap.toFloat(),(top+labelHeight).toFloat())
             canvas.clipRect(0f,0f,m.viewport.width.toFloat(),m.viewport.height.toFloat())
             paint.color=Color.rgb(39,53,67);paint.strokeWidth=1f
-            if(showGrid && gridBackend!="reference") {
+            val embeddedGrid = showTrace && traceStyle == TraceStyle.OPAQUE_TILES &&
+                m.viewport.mode == ViewMode.SWEEP && SweepTileCache.fits(m.viewport.width,m.viewport.height)
+            if(showGrid && !embeddedGrid && gridBackend!="reference") {
                 staticGrid.draw(canvas,m.viewport.width,m.viewport.height,backgroundColor,gridBackend=="cached")
-            } else if(showGrid) { for(j in 0..4) {
+            } else if(showGrid && !embeddedGrid) { for(j in 0..4) {
                 val y=m.viewport.height*j/4f
                 canvas.drawLine(0f,y,m.viewport.width.toFloat(),y,paint)
             }
@@ -142,12 +144,15 @@ class WaveformView(context: Context, private val session: ReplaySession, private
             }
             }
             if(profileEnabled)profLabelsGrid+=System.nanoTime()-channelStart
-            if(showTrace)painters[i].draw(canvas,lease,i,paint,color,backgroundColor)
+            if(showTrace)painters[i].draw(canvas,lease,i,paint,color,backgroundColor,showGrid)
             canvas.restore()
         }
         if(profileEnabled){
             profFrames++;profTotal+=System.nanoTime()-start
             if(profFrames%100L==0L){
+                if (traceStyle.tiled) android.util.Log.i("SweepTiles",
+                    "frames=$profFrames refreshed=" + painters.sumOf { it.tilesRefreshed } +
+                        " reused=" + painters.sumOf { it.tilesReused })
                 val p=painters.map{it.profile()}
                 android.util.Log.i("SweepUIProfile","frames=$profFrames totalNs=$profTotal labelsGridNs=$profLabelsGrid copies=${p.sumOf{it.copies}} copyNs=${p.sumOf{it.copyNs}} reduceNs=${p.sumOf{it.reduceNs}} maskNs=${p.sumOf{it.maskNs}} traceSubmitNs=${p.sumOf{it.traceNs}} overlayNs=${p.sumOf{it.overlayNs}}")
             }
@@ -157,7 +162,9 @@ class WaveformView(context: Context, private val session: ReplaySession, private
 
 /** Exact erase mask is painted after stroke rasterization, before distinct overlays. */
 enum class TraceStyle(val aa:Boolean,val stroke:Float,val tiled:Boolean=false,val envelope:Boolean=false,val fastMask:Boolean=false,val pairedCopy:Boolean=false) {
-    REFERENCE(true,1.8f), NO_AA(false,1.8f), HAIRLINE(true,0f), HAIRLINE_NO_AA(false,0f), TILED_REFERENCE(true,1.8f,true), TILED_HAIRLINE(false,0f,true), ENVELOPE_HAIRLINE(false,0f,false,true), RANGE_HAIRLINE(false,0f,fastMask=true), LOSSLESS_HAIRLINE(false,0f,fastMask=true,pairedCopy=true)
+    REFERENCE(true,1.8f), NO_AA(false,1.8f), HAIRLINE(true,0f), HAIRLINE_NO_AA(false,0f), TILED_REFERENCE(true,1.8f,true), TILED_HAIRLINE(false,0f,true), ENVELOPE_HAIRLINE(false,0f,false,true), RANGE_HAIRLINE(false,0f,fastMask=true), LOSSLESS_HAIRLINE(false,0f,fastMask=true,pairedCopy=true),
+    PAIRED_AA(true,1.8f,fastMask=true,pairedCopy=true),
+    OPAQUE_TILES(true,1.8f,tiled=true,fastMask=true,pairedCopy=true)
 }
 data class PainterProfile(val copies:Long,val copyNs:Long,val reduceNs:Long,val maskNs:Long,val traceNs:Long,val overlayNs:Long)
 class WaveformPainter(vertexCapacity:Int,private val traceStyle:TraceStyle=TraceStyle.REFERENCE,private val profileEnabled:Boolean=false) {
@@ -177,7 +184,10 @@ class WaveformPainter(vertexCapacity:Int,private val traceStyle:TraceStyle=Trace
     private var lineCount=0
     private var pointCount=0
     private var identity:dev.sweepwave.poc.geometry.FrameIdentity?=null
-    fun draw(canvas:Canvas,lease:DrawLease,channel:Int,paint:Paint,color:Int,background:Int) {
+    val tilesRefreshed get() = tiles?.refreshed ?: 0L
+    val tilesReused get() = tiles?.reused ?: 0L
+
+    fun draw(canvas:Canvas,lease:DrawLease,channel:Int,paint:Paint,color:Int,background:Int,grid:Boolean=false) {
         val m=lease.meta(channel)
         val changed=identity!=m.identity
         if(changed) {
@@ -209,7 +219,8 @@ class WaveformPainter(vertexCapacity:Int,private val traceStyle:TraceStyle=Trace
         val traceStart=stamp()
         paint.isAntiAlias=traceStyle.aa;paint.color=color;paint.style=Paint.Style.FILL;paint.strokeWidth=traceStyle.stroke
         val cached=m.viewport.mode==ViewMode.SWEEP && tiles?.draw(canvas,m.viewport.width,m.viewport.height,
-            lines,lineCount,points,pointCount,color,traceStyle.aa,traceStyle.stroke,changed)==true
+            lines,lineCount,points,pointCount,color,traceStyle.aa,traceStyle.stroke,changed,
+            if(traceStyle==TraceStyle.OPAQUE_TILES) background else null, grid)==true
         if(!cached) {
             if(lineCount>0)canvas.drawLines(lines,0,lineCount,paint)
             if(pointCount>0){paint.strokeCap=Paint.Cap.ROUND;paint.strokeWidth=3f;canvas.drawPoints(points,0,pointCount,paint);paint.strokeCap=Paint.Cap.BUTT}

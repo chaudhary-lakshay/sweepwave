@@ -136,6 +136,9 @@ class ReplaySession(
         owner.start()
     }
 
+    /** A shutdown request is irreversible, even while cleanup is still pending. */
+    val isClosing: Boolean get() = synchronized(gate) { closing }
+
     fun status(): EngineStatus = publishedStatus
     fun submit(control: Control): Receipt<Outcome> = synchronized(gate) {
         val r=Receipt<Outcome>()

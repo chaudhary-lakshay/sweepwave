@@ -17,6 +17,10 @@ internal class SweepTileCache(lineCapacity:Int, pointCapacity:Int) {
         private const val TILE_WIDTH=128
         private const val GUTTER=3
         private const val MAX_BYTES=3L*1024*1024
+        fun fits(w:Int,h:Int):Boolean {
+            val count=(w+TILE_WIDTH-1)/TILE_WIDTH
+            return w>0 && h>0 && (w.toLong()+count*2*GUTTER)*h*4<=MAX_BYTES
+        }
     }
     private class Tile(val start:Int,val end:Int,val bitmap:Bitmap) {
         val canvas=Canvas(bitmap)
@@ -35,13 +39,25 @@ internal class SweepTileCache(lineCapacity:Int, pointCapacity:Int) {
     private var tiles=emptyList<Tile>()
     private val rasterPaint=Paint()
     private val compositePaint=Paint().apply { isFilterBitmap=false; isAntiAlias=false }
+    // Optional opaque tiles blend strokes directly against the same backing as the view.
+    private var oldBackground: Int? = null
+    private var oldGrid = false
+    var refreshed = 0L
+        private set
+    var reused = 0L
+        private set
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(39,53,67)
+        strokeWidth = 1f
+    }
+
     private var oldColor=0
     private var oldAa=false
     private var oldStroke=Float.NaN
 
     private fun configure(w:Int,h:Int):Boolean {
         val count=(w+TILE_WIDTH-1)/TILE_WIDTH
-        if((w.toLong()+count*2*GUTTER)*h*4>MAX_BYTES) {
+        if(!fits(w,h)) {
             tiles=emptyList();width=0;height=0;return false
         }
         if(width==w && height==h && tiles.isNotEmpty())return true
@@ -84,9 +100,9 @@ internal class SweepTileCache(lineCapacity:Int, pointCapacity:Int) {
     /** False means caller should use the uncached reference backend. */
     fun draw(canvas:Canvas,w:Int,h:Int,lines:FloatArray,lineCount:Int,
              points:FloatArray,pointCount:Int,color:Int,aa:Boolean,stroke:Float,
-             changed:Boolean):Boolean {
+             changed:Boolean, background:Int?, grid:Boolean):Boolean {
         if(!configure(w,h))return false
-        val styleChanged=oldColor!=color || oldAa!=aa || oldStroke!=stroke
+        val styleChanged=oldBackground!=background || oldGrid!=grid || oldColor!=color || oldAa!=aa || oldStroke!=stroke
         for(tile in tiles) {
             // Include any stroke whose coverage could reach the gutter.
             val lo=(tile.start-2*GUTTER).toFloat()
@@ -94,10 +110,21 @@ internal class SweepTileCache(lineCapacity:Int, pointCapacity:Int) {
             if(!tile.initialized || styleChanged || changed &&
                 (!same(lines,lineCount,oldLines,oldLineCount,lo,hi,4) ||
                     !same(points,pointCount,oldPoints,oldPointCount,lo,hi,2))) {
-                tile.bitmap.eraseColor(Color.TRANSPARENT)
+                refreshed++
+                tile.bitmap.eraseColor(background ?: Color.TRANSPARENT)
                 val c=tile.canvas
                 val save=c.save()
                 c.translate((GUTTER-tile.start).toFloat(),0f)
+                if (background != null && grid) {
+                    for (j in 0..4) {
+                        val y = h*j/4f
+                        c.drawLine(0f,y,w.toFloat(),y,gridPaint)
+                    }
+                    for (j in 0..6) {
+                        val x = w*j/6f
+                        c.drawLine(x,0f,x,h.toFloat(),gridPaint)
+                    }
+                }
                 rasterPaint.color=color;rasterPaint.isAntiAlias=aa
                 rasterPaint.style=Paint.Style.FILL;rasterPaint.strokeWidth=stroke
                 rasterPaint.strokeCap=Paint.Cap.BUTT
@@ -120,13 +147,14 @@ internal class SweepTileCache(lineCapacity:Int, pointCapacity:Int) {
                 if(n>0)c.drawPoints(scratchPoints,0,n,rasterPaint)
                 c.restoreToCount(save)
                 tile.initialized=true
-            }
+            } else reused++
             canvas.drawBitmap(tile.bitmap,tile.source,tile.target,compositePaint)
         }
         if(changed || styleChanged) {
             lines.copyInto(oldLines,endIndex=lineCount)
             points.copyInto(oldPoints,endIndex=pointCount)
             oldLineCount=lineCount;oldPointCount=pointCount
+            oldBackground=background; oldGrid=grid
             oldColor=color;oldAa=aa;oldStroke=stroke
         }
         return true

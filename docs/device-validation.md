@@ -1,6 +1,10 @@
 # POC-07 device validation handoff
 
-## Preconditions
+## Mason MGQ300
+
+The Mason MGQ300 is also authorized for the isolated benchmark. Use the Mason runner and procedure in [the validation matrix](validation-matrix.md#poc-07-mason-mgq300-measurements-23-december-2026). The Samsung runner below remains specific to that device.
+
+## Samsung preconditions
 
 - Only the authorized Samsung Galaxy Tab Active3 SM-T570 (wireless ADB serial R52TA0GZ4EX; endpoint may change). Do not operate the connected Advantech or employer application.
 - Charge the Samsung and keep it powered; current cursor A/B runner requires AC/USB/wireless power and battery >=30% before install. Confirm model, benchmark package and fresh APK.
@@ -24,3 +28,19 @@ From the local Windows project, `powershell -NoProfile -ExecutionPolicy Bypass -
 | Review & closure | Claude/Codex cursor review only, design review completed | Independent integrated implementation review; document known failures and exact acceptance criteria; do not claim production/clinical readiness |
 
 The original LLD and Notion POC plan are authoritative; this handoff does not silently create numerical acceptance thresholds or change scope. POC completion and distribution authorization are separate decisions. No publication or clinical use.
+
+
+## Mason follow-up checks
+
+Build and install the latest benchmark with `./gradlew.bat :demo-app:assembleBenchmark` and `adb -s <serial> install -r demo-app/build/outputs/apk/benchmark/demo-app-benchmark.apk`. Use an unlocked, USB-powered MGQ300 with the screen locked to portrait orientation. Leave the demo in the foreground and run one check at a time.
+
+- `./run-mason-rotation.ps1 -Serial <serial>` checks running and paused rotations, Scroll mode, session identity, frame activity and trace presence. It restores the portrait lock in a finally block. If interrupted externally, verify with `adb -s <serial> shell wm user-rotation`.
+- `./run-mason-repeat.ps1 -Serial <serial>` checks two consecutive 120-second synthetic replays in one process using the Restart control. It samples PSS roughly every ten seconds.
+- `./run-mason-trace.ps1 -Serial <serial>` captures four local Perfetto traces and window frame statistics. For each trace, use `trace_processor_shell -q docs/render-timing.sql <trace.pftrace>` locally. Review trace health messages before interpreting slice means. The final script adds capture guards to the commands used on 23 December.
+
+All three stop the benchmark on exit. Logs are under the ignored evidence/perf directory. Full screen images are processed in memory only during the rotation test.
+
+
+### Opaque tile experiment
+
+Run `./run-mason-aa.ps1 -Serial <serial> -Tiles` to install the benchmark APK, require the additional tile raster checks, then compare PAIRED_AA with OPAQUE_TILES in both orders. Use `./run-mason-rotation.ps1 -Serial <serial> -Tiles` on the installed APK for rotation, paused Scroll, return to Sweep and resume. The pixel check counts colored columns and cannot detect every seam or shape error.

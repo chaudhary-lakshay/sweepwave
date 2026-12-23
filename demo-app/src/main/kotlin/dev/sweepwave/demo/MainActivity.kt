@@ -8,6 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -24,6 +27,21 @@ import dev.sweepwave.poc.source.FaultKind
 import dev.sweepwave.poc.time.*
 import kotlinx.coroutines.delay
 
+/** Only the replay survives configuration changes. Each view owns its own attachment. */
+class ReplayViewModel : ViewModel() {
+    private var current: ReplaySession? = null
+
+    fun getOrStart(create: () -> ReplaySession): ReplaySession =
+        current?.takeUnless { it.isClosing } ?: create().also {
+            current = it
+            it.submit(Control.START)
+        }
+
+    override fun onCleared() {
+        current?.requestShutdown()
+    }
+}
+
 class MainActivity:ComponentActivity() {
     private lateinit var session:ReplaySession
     override fun onCreate(savedInstanceState:Bundle?) {
@@ -38,9 +56,9 @@ class MainActivity:ComponentActivity() {
         val profile=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("profile",false)
         val fastPlanner=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("fast_planner",false)
         val cursorPlanner=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("cursor_planner",false)
-        session=ReplaySession(plan,MonotonicClock{SystemClock.elapsedRealtimeNanos()},17,faults,profileEnabled=profile,fastPlanner=fastPlanner,cursorPlanner=cursorPlanner)
+
         val scenario=if(BuildConfig.BUILD_TYPE=="benchmark")
-            intent.getStringExtra("benchmark_mode")?.takeIf{it in setOf("full","engine","geometry","draw","no_grid","grid_only","cached_grid","batched_grid")} ?: "full"
+            intent.getStringExtra("benchmark_mode")?.takeIf{it in setOf("full","engine","geometry","draw","no_grid","grid_only","cached_grid","batched_grid","software_view")} ?: "full"
             else "full"
         if(BuildConfig.BUILD_TYPE=="benchmark")
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -59,23 +77,29 @@ class MainActivity:ComponentActivity() {
             }.start()
             return
         }
-        session.submit(Control.START)
+        if (BuildConfig.BUILD_TYPE == "benchmark") {
+            android.util.Log.i("SweepConfig",
+                "mode=$scenario style=$traceStyle stress=$stress cursor=$cursorPlanner fast=$fastPlanner")
+        }
+        session = ViewModelProvider(this)[ReplayViewModel::class.java].getOrStart {
+            ReplaySession(plan, MonotonicClock { SystemClock.elapsedRealtimeNanos() }, 17, faults,
+                profileEnabled = profile, fastPlanner = fastPlanner, cursorPlanner = cursorPlanner)
+        }
+        if (profile) android.util.Log.i("SweepLifecycle",
+            "session=" + System.identityHashCode(session) + " state=" + session.status().state)
         setContent { MaterialTheme(colorScheme=darkColorScheme()) { Lab(session,scenario,traceStyle,profile) } }
     }
     private fun channel(id:String,kind:SignalKind,unit:String,rate:Long)=
         RegularChannel(id,kind,unit,RegularTimeline(SampleRate(rate),0,rate*120+1))
     override fun onStop() {
-        if(::session.isInitialized)session.submit(Control.PAUSE)
+        if (::session.isInitialized && !isChangingConfigurations) session.submit(Control.PAUSE)
         super.onStop()
     }
-    override fun onDestroy() {
-        if(::session.isInitialized)session.requestShutdown()
-        super.onDestroy()
-    }
+
 }
 
 @Composable private fun Lab(session:ReplaySession,scenario:String,traceStyle:TraceStyle,profile:Boolean) {
-    var mode by remember { mutableStateOf(ViewMode.SWEEP) }
+    var mode by rememberSaveable { mutableStateOf(ViewMode.SWEEP) }
     var status by remember { mutableStateOf(session.status()) }
     LaunchedEffect(session){while(true){status=session.status();delay(500)}}
     if(BuildConfig.BUILD_TYPE=="benchmark")LaunchedEffect(session){
@@ -91,7 +115,14 @@ class MainActivity:ComponentActivity() {
             android.util.Log.i("SweepStress","channels=${counts.size} state=${st.state} watermark=${st.watermarkNs} lag=${st.lagNs} attempted=${counts.sumOf{it.attempted}} committed=${counts.sumOf{it.committed}} missing=${counts.sumOf{it.missing}} late=${counts.sumOf{it.late}} overflow=${counts.sumOf{it.overflow}} accounted=${counts.sumOf{it.accounted}} reserved=${session.plan.reservedBytes}")
         }
     }
-    LaunchedEffect(session,scenario){if(scenario=="draw"){delay(8000);session.submit(Control.PAUSE)}}
+    var drawPaused by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(session, scenario) {
+        if (scenario == "draw" && !drawPaused) {
+            delay(8000)
+            session.submit(Control.PAUSE)
+            drawPaused = true
+        }
+    }
     Column(Modifier.fillMaxSize().background(Color(0xFF101924)).safeDrawingPadding().padding(12.dp),
         verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Text("SweepWave Lab",style=MaterialTheme.typography.headlineSmall,color=Color(0xFFE2EBF4))
@@ -115,7 +146,10 @@ class MainActivity:ComponentActivity() {
         } else {
             AndroidView(factory={WaveformView(it,session,scenario!="geometry",scenario=="draw",traceStyle,scenario!="no_grid",scenario!="grid_only",
                 when(scenario){"cached_grid"->"cached";"batched_grid"->"batched";else->"reference"},
-                if(BuildConfig.BUILD_TYPE=="benchmark")scenario+"/"+traceStyle.name else null,profile)},
+                if(BuildConfig.BUILD_TYPE=="benchmark")scenario+"/"+traceStyle.name else null,profile).apply {
+                    // Isolate Canvas backend cost without changing the replay or stroke.
+                    if (scenario == "software_view") setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+                }},
                 modifier=Modifier.weight(1f).fillMaxWidth().clipToBounds(),update={it.setMode(mode)})
         }
         if(BuildConfig.BUILD_TYPE=="benchmark")Text("Benchmark: "+scenario+" / "+traceStyle.name,style=MaterialTheme.typography.labelSmall)
