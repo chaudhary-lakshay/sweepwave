@@ -56,3 +56,6 @@ Use the same powered, portrait-locked Mason MGQ300. Build the benchmark APK befo
 4. Run `./run-mason-surface-stress.ps1 -Serial <serial>` for a 12-channel replay at 1,000 Hz per channel and a background shutdown check.
 
 The worker redraws only when the session publishes data or changes its viewport. It owns one scene, one attachment and at most one draw lease. Surface destruction wakes the worker and waits for cleanup before returning. A stalled graphics driver could delay that callback, so retain the stop-time measurements. This remains a benchmark option.
+
+
+For the dense display test, run `./run-mason-surface-stress.ps1 -Serial <serial> -Style LOSSLESS_HAIRLINE -CheckBands` in each orientation. The script uses the installed benchmark APK and leaves the rotation setting alone. With the band check enabled, it samples the foreground screen in memory and saves only the band coordinates. Other available styles are PAIRED_AA (default) and OPAQUE_TILES. Missing posts, skipped publications, fewer than 100 profiled draws, unconfirmed worker shutdown or sample accounting errors fail the check.

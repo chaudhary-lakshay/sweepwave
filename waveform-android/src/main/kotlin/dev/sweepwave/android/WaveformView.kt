@@ -116,13 +116,16 @@ internal class WaveformScene(
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     val backgroundColor = Color.rgb(16, 25, 36)
     private val colors = intArrayOf(Color.rgb(92, 228, 171), Color.rgb(102, 197, 250), Color.rgb(249, 197, 107))
-    private val labelHeight = (26 * density).toInt().coerceAtLeast(20)
+    private val defaultLabelHeight = (26 * density).toInt().coerceAtLeast(20)
+    private var labelHeight = defaultLabelHeight
     private val gap = (8 * density).toInt().coerceAtLeast(4)
-    private fun plotHeight(height:Int) = (height - gap * (session.plan.channels.size + 1)) /
-        session.plan.channels.size - labelHeight
     fun viewports(width:Int, height:Int, mode:ViewMode): Map<String,Viewport>? {
         val w=width-2*gap
-        val h=plotHeight(height)
+        val count = session.plan.channels.size
+        val row = (height - gap * (count + 1)) / count
+        // Reserve trace space in dense layouts. Recompute on each resize.
+        labelHeight = minOf(defaultLabelHeight, (row / 2).coerceAtLeast(16))
+        val h = row - labelHeight
         // The 300 ms sweep erase band must occupy at least one pixel of the 6 s window.
         if (w !in 2..4096 || h !in 1..4096 || (mode == ViewMode.SWEEP && w < 20)) {
             return null

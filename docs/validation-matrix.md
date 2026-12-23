@@ -233,3 +233,18 @@ Evidence under evidence/perf includes mason-aa-20261223-111140 (pilot) and mason
 In rotation-20261223-111552 the same session continued through both rotations. Scroll remained paused at 18.6 seconds. After returning to Sweep, playback advanced to 22.4 seconds. Home paused the replay at 28.2 seconds and manual resume advanced it to 34 seconds. Color checks passed at all eight checkpoints. Three observed shutdown waits were 0, 2 and 0 ms.
 
 The first 12-channel run (surface-stress-20261223-111718) failed. PAIRED_AA posted 85 frames and skipped 178 publications. The last post took 1,018 ms and no shutdown line appeared in the three-second capture window. All 317,544 attempted samples were accounted for at the last running snapshot. The process was force-stopped by the harness. Sample accounting and rendering must be checked separately.
+
+
+### Dense viewport fix and stress comparison
+
+At 266 dpi, the 1830 x 681 landscape surface left 42 px per row after gaps. The previous 43 px label consumed the row and prevented attachment. Runs 134049 and 134118 produced no frames and are excluded from timing comparisons. Label height now adapts to the available row, leaving 21 px of plot height here. The normal three-channel layout is unchanged.
+
+Portrait comparisons on the previous build used twelve synthetic ECG channels at 1,000 Hz each. These short runs are diagnostic. Counts cover the captured interval and the runs differ slightly in duration.
+
+| Style | Evidence suffix | Posts | Skipped publications | Worker stop wait |
+| --- | --- | ---: | ---: | ---: |
+| LOSSLESS_HAIRLINE | 134148 | 259 | 0 | 0 ms |
+| OPAQUE_TILES | 134215 | 228 | 31 | 0 ms |
+| PAIRED_AA | 134243 | 86 | 195 | 2 ms |
+
+On the fixed build, LOSSLESS_HAIRLINE posted 270 frames in landscape (134328) and 269 in portrait (134359), with zero skipped publications. The final running snapshots accounted for 304,212 and 303,000 samples respectively with no missing, late or overflow samples. Both shutdown waits measured 0 ms. Twelve regularly spaced colored bands were present in both captures. The tightened spacing check was replayed against the saved row coordinates and rejected a displaced row in each negative control. This checks trace presence, not shape accuracy. Evidence directories use the prefix evidence/perf/surface-stress-20261223-. Both APK builds and the 78 core tests passed. The unsmoothed hairline changes the appearance, and the antialiased stress performance remains unresolved. No default change.
