@@ -36,3 +36,10 @@ Check sample accounting and display updates separately. At 10 updates/s the 15-s
 Open **Filters** to explore a fixed three-second synthetic recording. Choose 50 or 60 Hz noise, switch the matching notch on or off, and try the 0.5 Hz high-pass and 40 Hz low-pass filters. Turn off all three to see the original input. Gap removes 72 slots at 360 Hz. The shaded interval stays blank in both plots.
 
 DisplayFilter processes one ordered regular-rate channel per instance. Preserve explicit missing slots for the plotter. A sequence jump resets state but does not insert missing slots. Each stage starts from a constant first input after a break. The demo uses a causal high-pass, notch (Q 30), low-pass cascade with optional stages. These example settings apply only to the comparison screen. The replay and stress paths remain unchanged. Synthetic checks do not establish clinical accuracy.
+
+
+### Reading the peak comparison
+
+In **Filters**, choose **No gap**, **Gap** (between peaks) or **Gap on peak** (0.95 to 1.15 seconds). Each row compares the sampled maximum in the output with the sampled maximum in the noisy input. White dots mark the values being compared. A positive time shift means a later maximum. A negative mV change means a lower maximum.
+
+The four windows are centered on known synthetic pulse locations, each extending 25 samples on either side. Timing comes from the sampled timestamps at 360 Hz, about 2.78 ms per sample. The display rounds to two decimals. It does not estimate between samples. Missing, misaligned, tied or edge maxima suppress that comparison. A complete window after a gap can still show filter restart effects. These differences measure changes to the input and do not score denoising quality or detect heartbeats.

@@ -256,3 +256,8 @@ On the fixed build, LOSSLESS_HAIRLINE posted 270 frames in landscape (134328) an
 - Stop during a three-channel test showed incomplete status. New test allowed a fresh run.
 - Filters at 360 Hz showed 72 missing slots with Gap on and zero with it off. Switching to 60 Hz updated the notch option. In portrait, screenshot probes at 48, 49, 50, 51 and 52 percent of screen width found no trace in the shaded gap on either plot. Control probes at 41 and 59 percent detected trace pixels.
 - The core suite passed 83 tests. Synthetic response and continuity checks do not validate patient signals, clinical accuracy or suitability for monitoring.
+
+
+## Peak comparison on Mason MGQ300, Android 14
+
+Wireless ADB, benchmark build, 360 Hz fixture. Default HP 0.5 and LP 40 with 50 Hz interference and a gap between peaks showed +5.56 ms on all four peaks and -0.149, -0.185, +0.011 and -0.286 mV respectively. Moving the gap onto peak 2 suppressed only its comparison. No gap with all stages off gave zero timing and value changes on all four peaks. Verified through the app UI. Core suite passed 87 tests. These are observations for this fixture only.
