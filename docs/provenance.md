@@ -6,3 +6,6 @@ Dependencies: Kotlin JVM plugin and standard library 1.9.25; JUnit 4.13.2 (test 
 POC-02: synthetic signal shapes newly authored from general mathematical Gaussian bumps, exponential envelopes and sinusoids, with deterministic integer-mixed noise. No patient records, downloaded fixture data or third-party waveform code. These are educational approximations only.
 
 Toolchain update (POC-06 onward, 2026-12-11): Kotlin and Compose plugin 2.2.0, AGP 8.10.1, Gradle wrapper 8.11.1, JDK 17, Android compile/target SDK 35, minimum 26; Compose UI/foundation 1.7.8, Material3 1.3.0, Activity Compose 1.10.1; Android test dependencies declared (JUnit extension 1.1.5, runner 1.5.2). Versions reflect build declarations; full transitive dependency inventory and license/distribution review not complete. Prior POC-01 dependency record is historical.
+
+
+The optional desktop referenceBench task reads a separately obtained PhysioNet MIT-BIH Arrhythmia Database v1.0.0 record 100 file. The repository and APK contain no recording samples. The comparison report includes aggregate experimental results. See [reference comparison](reference-comparison.md) for attribution and reproduction steps.

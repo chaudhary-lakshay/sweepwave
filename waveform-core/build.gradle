@@ -9,3 +9,10 @@ tasks.register('plannerMicrobench', JavaExec) {
     mainClass = 'dev.sweepwave.poc.PlannerMicrobench'
     jvmArgs '-Xms512m', '-Xmx512m'
 }
+
+tasks.register('referenceBench', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sweepwave.poc.ReferenceBench'
+    maxHeapSize = '512m'
+}
