@@ -4,7 +4,7 @@ $root=Split-Path $PSScriptRoot
 $source=Join-Path $HOME '.claude\relay'
 $prompt=Join-Path $HOME '.claude\LIFEOS\LIFEOS_SYSTEM_PROMPT.md'
 if(!(Test-Path $prompt)){throw 'LifeOS prompt missing'}
-$run=Join-Path $root 'evidence\opus-glm\relay'
+$run=Join-Path $root 'evidence\opus-qwen\relay'
 New-Item -ItemType Directory -Force $run | Out-Null
 $launcher=Get-Content "$source\launch.mjs" -Raw
 $old="role === 'review' ? 'opus' : 'sonnet'"
