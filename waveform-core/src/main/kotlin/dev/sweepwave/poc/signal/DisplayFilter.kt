@@ -9,11 +9,21 @@ enum class Response { LOW_PASS, HIGH_PASS, NOTCH }
 
 data class FilterStage(val response: Response, val hz: Double, val notchQ: Double = 30.0)
 
+/** The one frequency rule: finite hz strictly between 0 and the Nyquist rate fs/2. */
+fun isValidFrequency(rate: SampleRate, hz: Double): Boolean {
+    val fs = rate.numerator.toDouble() / rate.denominator
+    return hz.isFinite() && hz > 0.0 && hz < fs / 2.0
+}
+
 /**
  * Single-channel, ordered, regular-rate processing. Feed each committed slot exactly once.
  * A missing slot stays missing. Restart a new epoch with reset(). No interpolation.
  */
 class DisplayFilter(rate: SampleRate, stages: List<FilterStage>) {
+    init {
+        // The single frequency check for every stage; the UI decides usability with isValidFrequency.
+        require(stages.all { isValidFrequency(rate, it.hz) }) { "Frequency must be below Nyquist" }
+    }
     private val sections = stages.map { Biquad(rate.numerator.toDouble()/rate.denominator, it) }
     private var previous: Long? = null
 
@@ -57,7 +67,7 @@ class DisplayFilter(rate: SampleRate, stages: List<FilterStage>) {
         private var y2=0.0
 
         init {
-            require(spec.hz > 0 && spec.hz < fs/2) { "Frequency must be below Nyquist" }
+            // Frequency validity is checked once in DisplayFilter via isValidFrequency.
             val notch = spec.response == Response.NOTCH
             val q = if (notch) spec.notchQ else 1.0/sqrt(2.0)
             require(q.isFinite() && q>0)

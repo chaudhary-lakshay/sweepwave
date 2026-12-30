@@ -26,17 +26,15 @@ import dev.sweepwave.poc.api.*
 import dev.sweepwave.poc.geometry.CalibratedScale
 import dev.sweepwave.poc.signal.*
 import dev.sweepwave.poc.source.GeneratedSample
-import dev.sweepwave.poc.source.SyntheticSignal
-import dev.sweepwave.poc.time.*
-import kotlin.math.PI
-import kotlin.math.sin
 
-private val rate = SampleRate(360)
 private val accent = Color(0xFF68E1B4)
 private val warning = Color(0xFFFFCE7A)
-
+// Readable default text color for the dark background; explicit accents keep their own colors.
+private val textInk = Color(0xFFE6EDF3)
 // Fallback pixel density when the device reports no usable value. Disclosed on screen.
 private const val NOMINAL_DPI = 96.0
+// Typical mains frequencies named in the Resp notch explanation; rates come from the profile.
+private val typicalMains = listOf(50, 60)
 
 private fun pretty(value: Double): String {
     val text = value.toString()
@@ -53,26 +51,12 @@ private class Calibration(
     val usedFallback: Boolean
 )
 
-private fun example(gap: Int, mains: Int): List<GeneratedSample> {
-    val channel = RegularChannel("ECG", SignalKind.ECG, "mV", RegularTimeline(rate, 0, 1081L))
-    val generator = SyntheticSignal(17)
-    return (0..1080).map { i ->
-        val sample = generator.sample(channel, i.toLong())
-        val t = i / 360.0
-        if ((gap == 1 && i in 504 until 576) || (gap == 2 && i in 342 until 414)) {
-            sample.copy(value = Double.NaN, quality = SampleQuality.MISSING)
-        } else {
-            if (mains == 0) sample else sample.copy(value = sample.value + 0.15*sin(PI*t) + 0.06*sin(2*PI*mains*t))
-        }
-    }
-}
-
 class FilterActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = accent)) {
-                Surface(color = Color(0xFF101924)) {
+                Surface(color = Color(0xFF101924), contentColor = textInk) {
                     Comparison { finish() }
                 }
             }
@@ -82,21 +66,36 @@ class FilterActivity : ComponentActivity() {
 
 @Composable
 private fun Comparison(back: () -> Unit) {
+    // rememberSaveable stores the enum name; a plain class would not survive.
+    var signalName by rememberSaveable { mutableStateOf(FilterProfile.ECG.name) }
+    val signal = FilterProfile.valueOf(signalName)
     var high by rememberSaveable { mutableStateOf(true) }
     var low by rememberSaveable { mutableStateOf(true) }
     var notch by rememberSaveable { mutableStateOf(false) }
     var gap by rememberSaveable { mutableStateOf(1) }
     var mains by rememberSaveable { mutableStateOf(50) }
-    val raw = remember(gap, mains) { example(gap, mains) }
-    val reference = remember(gap) { example(gap, 0) }
     var compare by rememberSaveable { mutableStateOf(false) }
     var calibrated by rememberSaveable { mutableStateOf(false) }
     var speed by rememberSaveable { mutableStateOf(25) }
     var gain by rememberSaveable { mutableStateOf(10) }
-    val mask = (if (high) 1 else 0) + (if (notch) 2 else 0) + (if (low) 4 else 0)
-    // Opt-in, default OFF. With calibration off, calibration stays null and the
-    // original Trace code path below is the only path that runs.
-    val calibration = if (!calibrated) null else {
+    // A notch is only buildable when its frequency is valid at this signal's rate.
+    // The effective mask is computed synchronously from saved state, before any
+    // DisplayFilter is built; the user's saved notch and calibration are kept
+    // untouched so ECG restores them on return.
+    val notchPossible = isValidFrequency(signal.rate, mains.toDouble())
+    val effectiveNotch = notch && notchPossible
+    val mask = (if (high) 1 else 0) + (if (effectiveNotch) 2 else 0) + (if (low) 4 else 0)
+    // Signals without a mains option always carry their fixed synthetic interference.
+    val effectiveMainsHz =
+        if (signal.mainsFrequencies.isEmpty()) signal.syntheticInterferenceHz else mains
+    val raw = remember(signal, gap, effectiveMainsHz) {
+        signal.generate(gap, effectiveMainsHz.toDouble())
+    }
+    val reference = remember(signal, gap) { signal.generate(gap, 0.0) }
+    // Opt-in, default OFF, mV signals only. With calibration off, calibration stays
+    // null and the original Trace code path below is the only path that runs.
+    val calibrationEnabled = calibrated && signal == FilterProfile.ECG
+    val calibration = if (!calibrationEnabled) null else {
         val metrics = LocalContext.current.resources.displayMetrics
         fun reported(v: Float) = if (v.isFinite() && v > 0f) v.toDouble() else null
         val xdpi = reported(metrics.xdpi)
@@ -108,18 +107,26 @@ private fun Comparison(back: () -> Unit) {
         Calibration(CalibratedScale(speed.toDouble(), gain.toDouble(), xPerMm, yPerMm),
             5.0 / speed, 5.0 / gain, label(xdpi), label(ydpi), xdpi == null || ydpi == null)
     }
-    val filtered = remember(raw, mask, mains) {
-        val filter = DisplayFilter(rate, stages(mask, mains))
+    val filtered = remember(raw, mask, signal) {
+        // The user's mains value: profiles without a mains option can never carry a notch bit.
+        val filter = DisplayFilter(signal.rate, signal.stages(mask, mains.toDouble()))
         raw.map(filter::process)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         TextButton(onClick = back) { Text("Back to lab") }
         Text("Filters and gaps", style = MaterialTheme.typography.headlineSmall)
-        Text("Synthetic ECG with drift and mains noise  /  360 samples per second")
+        Text("${signal.description}  /  ${signal.rateHz} samples per second")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (hz in listOf(50, 60)) {
-                FilterChip(mains == hz, { mains = hz }, { Text("$hz Hz noise") })
+            FilterProfile.entries.forEach { profile ->
+                FilterChip(signal == profile, { signalName = profile.name }, { Text(profile.id) })
+            }
+        }
+        if (signal.mainsFrequencies.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (hz in signal.mainsFrequencies) {
+                    FilterChip(mains == hz, { mains = hz }, { Text("$hz Hz noise") })
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -128,12 +135,29 @@ private fun Comparison(back: () -> Unit) {
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(high, { high = !high }, { Text("HP 0.5") })
-            FilterChip(notch, { notch = !notch }, { Text("Notch $mains") })
-            FilterChip(low, { low = !low }, { Text("LP 40") })
+            FilterChip(high, { high = !high }, { Text("HP ${pretty(signal.highPassHz)}") })
+            if (notchPossible) {
+                FilterChip(notch, { notch = !notch }, { Text("Notch $mains") })
+            } else {
+                FilterChip(selected = false, onClick = {}, enabled = false, label = { Text("Notch $mains") })
+            }
+            FilterChip(low, { low = !low }, { Text("LP ${pretty(signal.lowPassHz)}") })
+        }
+        if (!notchPossible) {
+            Text("Notch ${typicalMains.joinToString(" or ")} Hz is not possible at ${signal.rateHz} " +
+                "samples per second. A filter frequency must be below ${pretty(signal.rateHz / 2.0)} Hz.",
+                color = warning, style = MaterialTheme.typography.bodySmall)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(calibrated, { calibrated = !calibrated }, { Text("Calibrated scale") })
+            if (signal == FilterProfile.ECG) {
+                FilterChip(calibrated, { calibrated = !calibrated }, { Text("Calibrated scale") })
+            } else {
+                FilterChip(selected = false, onClick = {}, enabled = false, label = { Text("Calibrated scale") })
+            }
+        }
+        if (signal != FilterProfile.ECG) {
+            Text("Calibrated scale applies to mV signals only.",
+                color = warning, style = MaterialTheme.typography.bodySmall)
         }
         if (calibration != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -152,34 +176,39 @@ private fun Comparison(back: () -> Unit) {
         OutlinedButton(onClick = { compare = !compare }) {
             Text(if (compare) "Hide comparison" else "Compare filters")
         }
-        if (compare) FilterTable(reference, raw, mains, mask) { choice ->
+        if (compare) FilterTable(signal, reference, raw, mains, mask) { choice ->
             high = choice and 1 != 0
             notch = choice and 2 != 0
             low = choice and 4 != 0
         }
         val missing = filtered.count { it.quality == SampleQuality.MISSING }
-        val interval = if (gap == 2) "0.95 to 1.15" else "1.4 to 1.6"
+        val interval = signal.gapText(gap == 2)
         Text(if (missing > 0) "$missing missing samples from $interval s. Filters restart after the gap."
             else "Continuous input / 0 missing samples", color = warning)
-        // Synthetic centers at phase 0.32 of each 800 ms period, rounded to 360 Hz slots.
-        val peaks = remember(raw, filtered) {
-            List(4) { beat ->
-                val center = 92 + beat * 288
-                comparePeak(raw, filtered, (center - 25)..(center + 25))
-            }
+        val peaks = remember(raw, filtered, signal) {
+            signal.peakWindows.map { window -> comparePeak(raw, filtered, window) }
         }
         Text("Peak changes vs raw input", style = MaterialTheme.typography.titleMedium)
         peaks.forEachIndexed { index, peak ->
             val change = if (peak == null) "Unavailable / incomplete or ambiguous peak"
-                else "%+.2f ms    %+.3f mV".format(java.util.Locale.US,
+                else "%+.2f ms    %+.3f ${signal.unit}".format(java.util.Locale.US,
                     peak.shiftNs / 1e6, peak.valueChange)
             Text("Peak ${index + 1}    $change", color = if (peak == null) warning else accent,
                 style = MaterialTheme.typography.bodyMedium)
         }
         Text("Positive values mean later or higher. Dots mark sampled maxima in fixed windows.",
             style = MaterialTheme.typography.bodySmall)
+        if (signal != FilterProfile.ECG) {
+            Text("Broad peaks, so shifts against noisy input partly reflect the noise.",
+                color = Color(0xFFC5D0DA), style = MaterialTheme.typography.bodySmall)
+        }
+        if (signal == FilterProfile.PLETH && effectiveNotch && mains == 60) {
+            Text("At 60 Hz the notch settles slowly near Nyquist (${pretty(signal.rateHz / 2.0)} Hz); " +
+                "expect limited hum removal, not strong removal.",
+                color = Color(0xFFC5D0DA), style = MaterialTheme.typography.bodySmall)
+        }
         Trace("Raw input", raw, Color(0xFF8ECDFF), peaks.mapNotNull { it?.input }, calibration)
-        Trace(if (high || low || notch) "Filtered output" else "Bypass", filtered, accent,
+        Trace(if (high || low || effectiveNotch) "Filtered output" else "Bypass", filtered, accent,
             peaks.mapNotNull { it?.output }, calibration)
         if (calibration != null) {
             Text("Physical scale unverified. Display reports x ${calibration.xDpiLabel} and y ${calibration.yDpiLabel}."
@@ -189,11 +218,12 @@ private fun Comparison(back: () -> Unit) {
             CalibrationReference(calibration)
         }
         Text(if (calibration == null)
-            "Both plots span 0 to 3 s and -1 to +1.5 mV. Grid steps are 0.25 s and 0.5 mV."
+            // The unit may end with a period ("a.u."); one sentence-ending period only.
+            "Both plots span 0 to ${pretty(signal.durationSeconds)} s and -1 to +1.5 ${signal.unit.removeSuffix(".")}. " +
+                "Grid steps are ${pretty(signal.durationSeconds / 12)} s and 0.5 ${signal.unit.removeSuffix(".")}."
         else
             "Calibrated view: horizontal grid every ${pretty(calibration.gridStepSeconds)} s, vertical grid every ${pretty(calibration.gridStepMv)} mV. The trace is clipped to the plot, never squeezed or rescaled.",
-            color = if (calibration == null) Color.Unspecified else Color(0xFFC5D0DA),
-            style = MaterialTheme.typography.bodySmall)
+            color = Color(0xFFC5D0DA), style = MaterialTheme.typography.bodySmall)
         Text("Illustrative settings only. Filtering can shift peaks and change amplitude. No diagnostic use.",
             color = warning)
     }
@@ -365,22 +395,23 @@ private fun CalibrationReference(calibration: Calibration) {
         color = Color(0xFFC5D0DA), style = MaterialTheme.typography.bodySmall)
 }
 
-private fun stages(mask: Int, mains: Int) = buildList {
-    if (mask and 1 != 0) add(FilterStage(Response.HIGH_PASS, 0.5))
-    if (mask and 2 != 0) add(FilterStage(Response.NOTCH, mains.toDouble()))
-    if (mask and 4 != 0) add(FilterStage(Response.LOW_PASS, 40.0))
-}
-
 @Composable
-private fun FilterTable(reference: List<GeneratedSample>, raw: List<GeneratedSample>,
-    mains: Int, selected: Int, choose: (Int) -> Unit) {
-    val results = remember(reference, raw, mains) {
-        (0..7).map { measureFilter(rate, stages(it, mains), reference, raw) }
+private fun FilterTable(signal: FilterProfile, reference: List<GeneratedSample>,
+    raw: List<GeneratedSample>, mains: Int, selected: Int, choose: (Int) -> Unit) {
+    // Decided by isValidFrequency, not by the signal name: at 50 Hz a notch at
+    // 50 or 60 Hz is not a valid frequency, so those rows cannot be built.
+    val notchUsable = isValidFrequency(signal.rate, mains.toDouble())
+    val results = remember(signal, reference, raw, mains) {
+        (0..7).map { i ->
+            if (i and 2 != 0 && !notchUsable) null
+            else measureFilter(signal.rate, signal.stages(i, mains.toDouble()), reference, raw)
+        }
     }
     Text("Compare with the original synthetic signal", style = MaterialTheme.typography.titleMedium)
-    Text("RMS in mV across ${results.first()?.count ?: 0} valid samples. Tap a row to apply it.",
+    Text("RMS in ${signal.unit} across ${results.firstNotNullOfOrNull { it?.count } ?: 0} valid samples. Tap a row to apply it.",
         style = MaterialTheme.typography.bodySmall)
-    Text("Total compares filtered input with the original. Change measures the filter alone on the original. Noise measures remaining injected drift and hum.",
+    val noiseWord = if (signal.mainsFrequencies.isEmpty()) "interference" else "hum"
+    Text("Total compares filtered input with the original. Change measures the filter alone on the original. Noise measures remaining injected drift and $noiseWord.",
         style = MaterialTheme.typography.bodySmall)
     val names = listOf("Bypass", "HP", "Notch", "HP + N", "LP", "HP + LP", "N + LP", "HP + N + LP")
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
@@ -389,13 +420,17 @@ private fun FilterTable(reference: List<GeneratedSample>, raw: List<GeneratedSam
     }
     results.forEachIndexed { i, result ->
         val active = selected == i
+        // Rows needing an unusable notch are never clickable and never measured.
+        val invalid = result == null && i and 2 != 0 && !notchUsable
         Row(Modifier.fillMaxWidth().background(if (active) Color(0xFF184039) else Color(0xFF0A1420))
-            .clickable { choose(i) }.heightIn(min = 48.dp).padding(horizontal = 8.dp),
+            .then(if (invalid) Modifier else Modifier.clickable { choose(i) })
+            .heightIn(min = 48.dp).padding(horizontal = 8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text(names[i], Modifier.weight(1.6f), color = if (active) accent else Color.White,
                 style = MaterialTheme.typography.labelMedium)
             for (value in listOf(result?.total, result?.distortion, result?.residual)) {
-                Text(value?.let { "%.4f".format(java.util.Locale.US, it) } ?: "n/a",
+                Text(if (invalid) "invalid"
+                    else value?.let { "%.4f".format(java.util.Locale.US, it) } ?: "n/a",
                     Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
             }
         }
