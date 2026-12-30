@@ -266,3 +266,14 @@ Wireless ADB, benchmark build, 360 Hz fixture. Default HP 0.5 and LP 40 with 50 
 ## Filter table on Mason MGQ300
 
 Benchmark build over wireless ADB. Verified eight rows with 1,009 valid slots (50 Hz, 72 missing). Selected Notch, changed to 60 Hz and No gap, and verified 1,081 valid slots. Total RMS read 0.1063 mV for notch vs 0.1142 mV for bypass. Hiding the table preserved the selection and showed zero sampled shift on all four synthetic peaks. Core tests passed 91 of 91. See the separate [desktop reference experiment](reference-comparison.md).
+
+
+## SweepWave milestone verification, 2026-12-30
+
+- e800736 verified MIT-BIH records 100, 101 and 103 with 17 checks each. A modified file and an unregistered record were rejected.
+- dbbb56e added optional speed and gain controls. On the Mason MGQ300, three seconds at 25 mm/s occupied 612 pixels as predicted by reported DPI. Physical dimensions still need ruler verification. The synthetic fixture did not trigger the voltage clipping warning.
+- ed301fd passed 131 core tests with no failures or skips. Debug and benchmark builds succeeded. The Android 14 Mason benchmark run preserved all 24 ECG comparison values and switched ECG to respiration to pleth and back with no observed crash. The respiration profile disabled the notch as expected.
+- Peak gaps for pleth and respiration, unavailable table rows and signal switching with calibration enabled were exercised on the preceding trial build only. The final UI change corrected caption punctuation.
+- Device log incident. The coordinator cleared the shared crash buffer before the final check, losing older entries across apps from that buffer. The check cannot establish earlier crash history.
+
+These are engineering checks. Clinical accuracy remains unverified.
