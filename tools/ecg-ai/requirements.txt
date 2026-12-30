@@ -1,0 +1,4 @@
+# Windows x64, CPython 3.12. Install with --require-hashes --only-binary :all:
+openecg==0.14.0 --hash=sha256:b533d41ac445351f4178de2a06147534001366c75377024c1c413923cbde6ecd
+opendsp==0.1.0 --hash=sha256:c812f62308856386e4184568522f699e68cb6dff18068ec1ac3672311b8096da
+numpy==2.6.0 --hash=sha256:ab5d5c7f89194f1d0dc7c3595ec2394e47e3ff2633d954393bf2a2de84e209e4
