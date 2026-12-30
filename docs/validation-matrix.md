@@ -277,3 +277,33 @@ Benchmark build over wireless ADB. Verified eight rows with 1,009 valid slots (5
 - Device log incident. The coordinator cleared the shared crash buffer before the final check, losing older entries across apps from that buffer. The check cannot establish earlier crash history.
 
 These are engineering checks. Clinical accuracy remains unverified.
+
+## SweepWave final verification and amplitude challenge, 2026-12-30
+
+Mason MGQ300 24AC00052B6A, Android 14, 20 percent battery on USB, benchmark package only. Two builds were checked: ed301fd, then 3ed7309, which adds the opt-in Amplitude x2 chip. The results in the first two groups were the same on both builds unless stated.
+
+Gap on peak, 50 Hz noise where it applies, default high-pass and low-pass:
+
+| Signal | Missing | Peak 1 | Peak 2 | Peak 3 | Peak 4 |
+| --- | --- | --- | --- | --- | --- |
+| Pleth | 25, 1.176 to 1.376 s | +8.00 ms, -0.479 a.u. | unavailable | +8.00 ms, -0.271 a.u. | +8.00 ms, -0.489 a.u. |
+| Resp | 40, 4.4 to 5.2 s | +40.00 ms, -0.195 a.u. | unavailable | +40.00 ms, -0.110 a.u. | none |
+
+Resp comparison with gap on peak, 561 valid samples, RMS in a.u.:
+
+| Filters | Total | Change | Noise |
+| --- | ---: | ---: | ---: |
+| Bypass | 0.1132 | 0.0000 | 0.1132 |
+| HP | 0.2290 | 0.2291 | 0.0453 |
+| LP | 0.1365 | 0.0849 | 0.1042 |
+| HP + LP | 0.1805 | 0.1854 | 0.0160 |
+| Notch, HP + N, N + LP, HP + N + LP | invalid | invalid | invalid |
+
+- Signal switching with calibration on: ECG, Resp, Pleth and back to ECG ran without a crash and restored the calibrated ECG screen text. Calibration is unavailable for Resp and Pleth.
+- Stress, 12 ECG channels at 1,000 Hz, 15 s, Hairline, one run per build: 180,012 of 180,012 valid, zero missing, late or overflow, 151 of 151 updates posted. P95 publication-to-post was 29.5 ms on ed301fd and 30.3 ms on 3ed7309. This does not measure physical display timing.
+- Amplitude x2 (3ed7309) at 25 mm/s and 20 mm/mV, 50 Hz noise, Gap, HP 0.5 and LP 40: 16 of 1,009 valid raw samples and 9 of 1,009 filtered samples were outside plus and minus 1.5 mV, and the clipping message appeared for both traces. Table and peak values were twice the unscaled ones within rounding. With the chip off, on Resp or Pleth, or with calibration off, no scaling notice or clipping message appeared.
+- Default ECG on 3ed7309 matched all 24 earlier comparison values. The screen text after turning calibration off matched the text before turning it on.
+- 3ed7309 passed 138 core tests with no failures or skips, and both APKs built. The installed benchmark APK has SHA-256 87aab5d4d965946ab1e291d566f460a6b7f1297a68823ef98896369f733e869e.
+- The crash buffer had no entries from the start of either run. No log buffer was cleared and no system setting was changed. The app was stopped after each run.
+
+Limits. The visible band stays plus and minus 1.5 mV at every gain because plot height follows gain, so the clipping comes from doubling the synthetic input, not from the gain setting. Clipping was viewed on screen at one speed and gain only. Physical size is not measured with a ruler, Pleth and Resp have no external dataset comparison, and stress figures are single runs. These are engineering checks on synthetic signals, not clinical validation.
