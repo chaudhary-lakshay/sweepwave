@@ -76,6 +76,9 @@ private fun Comparison(back: () -> Unit) {
     var mains by rememberSaveable { mutableStateOf(50) }
     var compare by rememberSaveable { mutableStateOf(false) }
     var calibrated by rememberSaveable { mutableStateOf(false) }
+    // Opt-in synthetic amplitude challenge. Saved while another signal is shown
+    // or calibration is off, but effective only for the calibrated ECG view.
+    var challenge by rememberSaveable { mutableStateOf(false) }
     var speed by rememberSaveable { mutableStateOf(25) }
     var gain by rememberSaveable { mutableStateOf(10) }
     // A notch is only buildable when its frequency is valid at this signal's rate.
@@ -95,6 +98,7 @@ private fun Comparison(back: () -> Unit) {
     // Opt-in, default OFF, mV signals only. With calibration off, calibration stays
     // null and the original Trace code path below is the only path that runs.
     val calibrationEnabled = calibrated && signal == FilterProfile.ECG
+    val challengeEffective = calibrationEnabled && challenge
     val calibration = if (!calibrationEnabled) null else {
         val metrics = LocalContext.current.resources.displayMetrics
         fun reported(v: Float) = if (v.isFinite() && v > 0f) v.toDouble() else null
@@ -107,10 +111,20 @@ private fun Comparison(back: () -> Unit) {
         Calibration(CalibratedScale(speed.toDouble(), gain.toDouble(), xPerMm, yPerMm),
             5.0 / speed, 5.0 / gain, label(xdpi), label(ydpi), xdpi == null || ydpi == null)
     }
-    val filtered = remember(raw, mask, signal) {
+    // The challenge is applied to BOTH the raw input and the reference before
+    // filtering, table and peaks so all of them stay comparable. When not
+    // effective the original lists pass through and the uncalibrated plot never
+    // receives scaled samples.
+    val challengeRaw = remember(raw, challengeEffective) {
+        if (challengeEffective) amplitudeChallenge(raw) else raw
+    }
+    val challengeReference = remember(reference, challengeEffective) {
+        if (challengeEffective) amplitudeChallenge(reference) else reference
+    }
+    val filtered = remember(challengeRaw, mask, signal) {
         // The user's mains value: profiles without a mains option can never carry a notch bit.
         val filter = DisplayFilter(signal.rate, signal.stages(mask, mains.toDouble()))
-        raw.map(filter::process)
+        challengeRaw.map(filter::process)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -161,6 +175,13 @@ private fun Comparison(back: () -> Unit) {
         }
         if (calibration != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(challenge, { challenge = !challenge }, { Text("Amplitude x2") })
+            }
+            if (challengeEffective) {
+                Text("Synthetic ECG scaled x${pretty(CHALLENGE_FACTOR)} to test clipping. Not a recorded signal.",
+                    color = warning, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (mm in listOf(25, 50)) {
                     FilterChip(speed == mm, { speed = mm }, { Text("$mm mm/s") })
                 }
@@ -176,7 +197,7 @@ private fun Comparison(back: () -> Unit) {
         OutlinedButton(onClick = { compare = !compare }) {
             Text(if (compare) "Hide comparison" else "Compare filters")
         }
-        if (compare) FilterTable(signal, reference, raw, mains, mask) { choice ->
+        if (compare) FilterTable(signal, challengeReference, challengeRaw, mains, mask) { choice ->
             high = choice and 1 != 0
             notch = choice and 2 != 0
             low = choice and 4 != 0
@@ -185,8 +206,8 @@ private fun Comparison(back: () -> Unit) {
         val interval = signal.gapText(gap == 2)
         Text(if (missing > 0) "$missing missing samples from $interval s. Filters restart after the gap."
             else "Continuous input / 0 missing samples", color = warning)
-        val peaks = remember(raw, filtered, signal) {
-            signal.peakWindows.map { window -> comparePeak(raw, filtered, window) }
+        val peaks = remember(challengeRaw, filtered, signal) {
+            signal.peakWindows.map { window -> comparePeak(challengeRaw, filtered, window) }
         }
         Text("Peak changes vs raw input", style = MaterialTheme.typography.titleMedium)
         peaks.forEachIndexed { index, peak ->
@@ -207,7 +228,7 @@ private fun Comparison(back: () -> Unit) {
                 "expect limited hum removal, not strong removal.",
                 color = Color(0xFFC5D0DA), style = MaterialTheme.typography.bodySmall)
         }
-        Trace("Raw input", raw, Color(0xFF8ECDFF), peaks.mapNotNull { it?.input }, calibration)
+        Trace("Raw input", challengeRaw, Color(0xFF8ECDFF), peaks.mapNotNull { it?.input }, calibration)
         Trace(if (high || low || effectiveNotch) "Filtered output" else "Bypass", filtered, accent,
             peaks.mapNotNull { it?.output }, calibration)
         if (calibration != null) {
@@ -280,11 +301,8 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
         val recordingSeconds = (samples.last().timeNs - t0) / 1_000_000_000.0
         // Never claim more visible time than the recording actually spans.
         val shownSeconds = minOf(visibleSeconds, recordingSeconds)
-        val clipped = samples.any {
-            it.timeNs - t0 <= shownSeconds * 1_000_000_000.0 &&
-                it.quality == SampleQuality.VALID && it.value.isFinite() &&
-                (it.value > visibleLimit || it.value < -visibleLimit)
-        }
+        val visibility = voltageVisibility(samples, shownSeconds, visibleLimit)
+        val clipped = visibility.outOfBand > 0
         Column {
             Canvas(Modifier.fillMaxWidth().height(plotHeight).clipToBounds().background(Color(0xFF07121B))) {
                 val grid = Color(0xFF263747)
@@ -338,8 +356,12 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
             Text("$timeText; visible voltage ${"%.2f".format(java.util.Locale.US, -visibleLimit)} to "
                 + "+${"%.2f".format(java.util.Locale.US, visibleLimit)} mV, 0 mV centred.",
                 color = Color(0xFFC5D0DA), style = MaterialTheme.typography.bodySmall)
-            if (clipped) Text("Voltage clipped: some samples within the visible time exceed the visible band and are hidden at the plot edge. The trace is not rescaled.",
-                color = warning, style = MaterialTheme.typography.bodySmall)
+            if (clipped) {
+                Text("Voltage clipped: some samples within the visible time exceed the visible band and are hidden at the plot edge. The trace is not rescaled.",
+                    color = warning, style = MaterialTheme.typography.bodySmall)
+                Text("${visibility.outOfBand} of ${visibility.inBand + visibility.outOfBand} valid samples in the visible time are outside the band.",
+                    color = warning, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
