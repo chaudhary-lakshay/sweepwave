@@ -16,3 +16,10 @@ tasks.register('referenceBench', JavaExec) {
     mainClass = 'dev.sweepwave.poc.ReferenceBench'
     maxHeapSize = '512m'
 }
+
+tasks.register('ecgGateBench', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sweepwave.poc.EcgGateBench'
+    maxHeapSize = '1g'
+}

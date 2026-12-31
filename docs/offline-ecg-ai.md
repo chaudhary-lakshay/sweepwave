@@ -78,6 +78,96 @@ The reviewer also scored the records with separate code: its own decoder, FFT re
 - The 150 ms match window is a project choice. The hashes in `requirements.txt` cover Windows x64 and Python 3.12 only.
 - Upstream states research and educational use only, not for diagnosis. One of its training teachers (CARMEN) is under PolyForm Noncommercial 1.0.0. Review the licences before any distribution.
 
+## Milestone 2: window preparation and quality gate (measured 2026-12-31)
+
+Experimental and opt-in. `EcgWindowPreparer.prepare(snapshot, startNs)` in `waveform-core`, package `dev.sweepwave.poc.analysis`, turns one 10 s window of retained raw samples into 5000 samples at 500 Hz, or returns a typed rejection. Nothing in the app calls it. It reads a detached `TraceSnapshot`, never changes the raw samples, and is not part of the rendering path. It never fills a gap: one missing, invalid or nonfinite sample rejects the whole window.
+
+### Checks and thresholds
+
+The first failing check gives the reason. The threshold values were chosen before measurement and are engineering values, not clinical ones.
+
+| Reason | Rule |
+| --- | --- |
+| `UNSUPPORTED_SIGNAL` | Not an ECG channel in mV |
+| `UNSUPPORTED_RATE` | Below 250 Hz or above 1000 Hz |
+| `OUTSIDE_RECORD`, `HISTORY_EVICTED`, `NOT_YET_COMPLETE` | The full window is not available |
+| `MISSING_SAMPLE`, `INVALID_SAMPLE`, `NONFINITE_SAMPLE` | Any such sample in the window |
+| `FLAT` | A 2 s span (sliding by 0.5 s) has a range below 0.05 mV |
+| `CLIPPED` | The window maximum or minimum is held for 20 ms or longer |
+| `RANGE_TOO_LARGE` | Range above 10 mV |
+| `BASELINE_UNSTABLE` | Medians of the ten 1 s blocks differ by more than 2 mV |
+| `NOISY` | Noise ratio above 0.05 |
+
+The noise ratio is the noisiest 2 s span (sliding by 0.5 s) of the median absolute difference from an 11-sample mean, divided by the median 2 s range.
+
+**The noise metric was changed after measurement.** Version A took the median over the whole window and accepted 0.5 mV noise bursts at 5 to 7 s and 3 to 9 s. Version B (fixed 2 s blocks) still accepted a burst at 4 to 6 s. Version C, the current one, rejects all three. All versions accept the same number of windows on 100, 101 and 103. The synthetic and 100/101/103 results are therefore in-sample for C. The noise stress records below were run once, after C was fixed, and nothing was tuned on them.
+
+### False rejection on normal records
+
+Windows of 10 s every 6 s, 300 per record. All rejections are `BASELINE_UNSTABLE`. The highest noise ratio was 0.022732.
+
+| Record | Accepted | Rejected | TP | FN | FP |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 | 300 | 0 | 2262 | 2 | 3 |
+| 101 | 298 | 2 | 1846 | 0 | 2 |
+| 103 | 299 | 1 | 2069 | 1 | 1 |
+| Pooled | 897 | 3 (0.33%) | 6177 | 3 | 6 |
+
+TP, FN and FP are the model's QRS events in the central [2 s, 8 s) of accepted windows only, matched within 150 ms per window. They differ slightly from milestone 1 because of other resampler edges, rejected windows and per-window matching. The difference was not analysed further.
+
+### Noise stress records: the gate does not detect electrode motion noise
+
+MIT-BIH Noise Stress Test Database 1.0.0, record 118 with electrode motion noise added in alternating 2 minute blocks after the first 5 minutes. "Noise" means the whole window is in a noise block. "Mixed" means part of it is.
+
+| Record (SNR) | Noise windows accepted | TP | FN | FP | Mixed accepted |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 118e24 (24 dB) | 124 of 124 | 935 | 0 | 23 | 13 of 13 |
+| 118e18 (18 dB) | 124 of 124 | 933 | 2 | 21 | 13 of 13 |
+| 118e12 (12 dB) | 124 of 124 | 933 | 2 | 63 | 12 of 13 |
+| 118e06 (6 dB) | 61 of 124 | 450 | 7 | 176 | 7 of 13 |
+
+- At 12 dB the gate rejected no noise window, although false QRS events rose from 23 to 63. At 6 dB it accepted 49% of them, and those gave 176 false events beside 450 true ones.
+- `NOISY` never fired on these records. All rejections were `BASELINE_UNSTABLE` except two `RANGE_TOO_LARGE` at 6 dB. The noise metric sees fast noise, not slow electrode motion.
+- On the clean parts, 161 of 163 windows were accepted (false rejection 1.2%), with 1219 TP, 1 FN and 21 to 27 FP. The clean parts are the same recording in all four files, so this is one result, not four.
+- **118e00 (0 dB) and 118e_6 (-6 dB), the two noisiest, were not measured.** They use format 16 and their values do not fit the bench's 12-bit reader.
+- The original files were verified against the published `SHA256SUMS.txt`. The bench's header reader refuses the gain field `200(1024)`, so a derived copy with `200` and its own checksums was used. This leaves a constant offset of 5.12 mV, which no check depends on. Sample bytes were not changed.
+
+**An accepted window is not a clean window.** Do not show markers on the strength of this gate alone.
+
+### Synthetic artifacts
+
+One 360 Hz synthetic ECG, seed 17, printed by `ecgGateBench --args "synthetic"`. A 30 s record of zeros gave no accepted window (4 of 4 `FLAT`).
+
+| Input | Rejected | Wrongly or doubtfully accepted |
+| --- | --- | --- |
+| Amplitude | x0.02, x9, x12 | x0.05 |
+| Held value | 2 s and longer | 1 s and 1.5 s |
+| White noise, sigma | 0.2 mV and more | up to 0.1 mV |
+| 50 Hz, amplitude | 0.1 mV and more | up to 0.05 mV |
+| 0.3 Hz wander, amplitude | 2 mV and more | up to 1 mV |
+| Baseline step | 2.1 mV and more | up to 1.9 mV |
+| Noise burst, 0.5 mV | 2 s and longer | 1 s and 0.8 s |
+| Upper limiting | at 0.2 mV | at 0.9 mV |
+| 40 ms spikes | all, as `CLIPPED` | |
+| No heartbeat | square wave, white noise | sine 1 Hz and 0.2 Hz, triangle, random walk |
+
+### Reproduce
+
+```powershell
+.\gradlew.bat --offline :waveform-core:test
+.\gradlew.bat --offline -q :waveform-core:ecgGateBench --args "synthetic"
+.\gradlew.bat --offline -q :waveform-core:ecgGateBench --args "100=<folder>/100.dat,101=<folder>/101.dat,103=<folder>/103.dat <dump folder outside the checkout>"
+```
+
+The folder needs `.dat`, `.hea` and `SHA256SUMS.txt`. TP, FN and FP came from local reviewer scripts that are not in the repository, so those columns cannot be reproduced from the repository alone.
+
+### Limits
+
+- Four different recordings in total, all from MIT-BIH, one lead. Record 118 and the others are not held out from the model's training.
+- Rates other than 360 Hz were tested with synthetic signals only.
+- Only samples inside the window are used, so about 65 ms at each end (130 ms at 250 Hz) is less accurate. This lies outside the central 6 s.
+- No Android or device measurement was made.
+
 ## Current state
 
-Milestone 1 (desktop inference) is measured on three public records and synthetic input. The adapter, JNI module, overlays and device tests have not been started. The Android app and the plotter are unchanged.
+Milestone 1 (desktop inference) and milestone 2 (window preparation and quality gate) are measured on public records and synthetic input. The gate does not reliably reject electrode motion noise. Continuous windows, the JNI module, overlays and device tests have not been started. The Android app and the plotter are unchanged.
