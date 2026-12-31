@@ -3,12 +3,14 @@
 
 EXPERIMENTAL, RESEARCH ONLY. NOT A MEDICAL DEVICE. NO CLINICAL CLAIM.
 
-Two subcommands:
+Three subcommands:
 
     python device_parity.py pack --out FILE --per-record K IN.f64 [IN.f64 ...]
     python device_parity.py compare --model codec_v7_int8.oecq \
         --windows FILE --report report.json --logits logits.f32le \
         --out result.json [--run ID]
+    python device_parity.py score --out result.json --record ID WINDOWS.csv \
+        LOGITS.f32le ANN.atr [--record ID WINDOWS.csv LOGITS.f32le ANN.atr ...]
 
 pack: take K windows evenly spread over each input (index floor(i*n/K)),
 concatenate them as little-endian float64 and print a JSON manifest with
@@ -19,6 +21,10 @@ compare: verify the device report and the device bytes fail-closed (exit
 2, no result), run the desktop model on the same bytes and apply the
 FIXED PARITY CRITERION below. Exit 0 if pass, 1 if not.
 
+score: score stored device logits against public MIT-BIH beat
+annotations under the FIXED SCORING RULES below. It does not run the
+model. No pass or fail verdict: exit 0 when scoring completed.
+
 At import time only numpy and the standard library are used; the openecg
 package is imported only inside the function that runs the desktop model,
 the way openecg_desktop.py does it.
@@ -27,9 +33,11 @@ the way openecg_desktop.py does it.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import importlib
 import json
+import struct
 import sys
 from pathlib import Path
 
@@ -57,6 +65,19 @@ EXPECTED_MODEL_SHA256 = od.EXPECTED_MODEL_SHA256
 EXPECTED_MISSING_LIBRARY = "LIBRARY_MISSING"
 EXPECTED_ERRORS = ["WRONG_LENGTH", "WRONG_LENGTH",
                    "NONFINITE_INPUT", "NONFINITE_INPUT"]
+
+# --------------------------------------------------------------------------
+# FIXED SCORING RULES. Constants only; no command line option changes
+# any of these.
+# --------------------------------------------------------------------------
+ATR_RATE_HZ = 360              # MIT annotation sample rate
+DEVICE_RATE_HZ = 500           # window sample rate
+MATCH_TOL_S = 0.15             # |event - reference| for a true positive
+OWNED_LO = 1000                # owned samples: 1000 <= centre < 4000
+OWNED_HI = 4000
+OWNED_START_S = 2.0            # owned time: [start + 2 s, start + 8 s)
+OWNED_END_S = 8.0
+BEAT_CODES = set(range(1, 14)) | {25, 30, 34, 35, 38, 41}
 
 
 class Refusal(RuntimeError):
@@ -475,6 +496,208 @@ def cmd_compare(args) -> int:
     return 0 if passed else 1
 
 
+# --------------------------------------------------------------------------
+# score
+# --------------------------------------------------------------------------
+
+def read_atr(data: bytes) -> list:
+    """MIT annotation bytes to a list of beat sample numbers. Little-
+    endian 16-bit words; code = word >> 10, value = word & 1023. Word 0
+    ends the file. SKIP (59) adds the next 4 bytes as a signed 32-bit
+    interval, high word first. AUX (63) skips value bytes plus one pad
+    byte if value is odd. Codes 60, 61, 62 do not change the time. Any
+    other code adds value to the time and, when in BEAT_CODES, records
+    the sample. Raises Refusal on truncation or decreasing beat times."""
+    beats = []
+    time = 0
+    last = None
+    pos = 0
+    while True:
+        if pos + 2 > len(data):
+            raise Refusal("atr data ends before the end word")
+        word = struct.unpack("<H", data[pos:pos + 2])[0]
+        pos += 2
+        if word == 0:
+            return beats
+        code = word >> 10
+        value = word & 1023
+        if code == 59:  # SKIP
+            if pos + 4 > len(data):
+                raise Refusal("atr data ends inside a SKIP")
+            hi = struct.unpack("<H", data[pos:pos + 2])[0]
+            lo = struct.unpack("<H", data[pos + 2:pos + 4])[0]
+            pos += 4
+            interval = (hi << 16) | lo
+            if interval >= 1 << 31:
+                interval -= 1 << 32
+            time += interval
+        elif code == 63:  # AUX
+            if pos + value > len(data):
+                raise Refusal("atr data ends inside an AUX")
+            pos += value
+            if value % 2 == 1:
+                if pos + 1 > len(data):
+                    raise Refusal("atr data ends inside an AUX pad")
+                pos += 1
+        elif code in (60, 61, 62):  # NUM, SUB, CHN
+            continue
+        else:
+            time += value
+            if code in BEAT_CODES:
+                if last is not None and time < last:
+                    raise Refusal("atr beat times decrease")
+                last = time
+                beats.append(time)
+
+
+def match_events(events, refs) -> int:
+    """True positives between ascending event and reference times in
+    seconds: two pointers, a pair within MATCH_TOL_S is a match."""
+    i = j = tp = 0
+    while i < len(events) and j < len(refs):
+        d = events[i] - refs[j]
+        if abs(d) <= MATCH_TOL_S:
+            tp += 1
+            i += 1
+            j += 1
+        elif d < 0:
+            i += 1
+        else:
+            j += 1
+    return tp
+
+
+def score_record(record_id, csv_path, logits_path, atr_path) -> dict:
+    """Score one record's device logits against its ATR annotations.
+    Raises Refusal on any bad input."""
+    csv_path = Path(csv_path)
+    logits_path = Path(logits_path)
+    atr_path = Path(atr_path)
+    for path in (csv_path, logits_path, atr_path):
+        if not path.is_file():
+            raise Refusal(f"file not found: {path}")
+
+    atr_bytes = atr_path.read_bytes()
+    beats = read_atr(atr_bytes)
+    if not beats:
+        raise Refusal(f"record {record_id}: no beats in {atr_path}")
+
+    csv_bytes = csv_path.read_bytes()
+    rows = []
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        names = reader.fieldnames or []
+        if "start_ns" not in names or "result" not in names:
+            raise Refusal(f"{csv_path} is missing start_ns or result")
+        for row in reader:
+            try:
+                start_ns = int((row["start_ns"] or "").strip())
+            except ValueError:
+                raise Refusal(
+                    f"{csv_path}: start_ns {row['start_ns']!r} "
+                    "is not an integer")
+            rows.append((start_ns, (row["result"] or "").strip()))
+    prev = None
+    for start_ns, _ in rows:
+        if prev is not None and start_ns <= prev:
+            raise Refusal(f"{csv_path}: start_ns not strictly increasing")
+        prev = start_ns
+    accepted = [s for s, r in rows if r == "ACCEPTED"]
+    if not accepted:
+        raise Refusal(f"{csv_path}: no ACCEPTED window")
+
+    lsize = logits_path.stat().st_size
+    if lsize != len(accepted) * LOGITS_PER_WINDOW:
+        raise Refusal(f"logits file {lsize} bytes != {len(accepted)} * "
+                      f"{LOGITS_PER_WINDOW}")
+
+    per_window = []
+    tp_all = fn_all = fp_all = 0
+    block_index = 0
+    with open(logits_path, "rb") as lf:
+        for start_ns, result in rows:
+            if result != "ACCEPTED":
+                continue
+            block = lf.read(LOGITS_PER_WINDOW)
+            heads = split_logits(block, block_index)
+            block_index += 1
+            base = start_ns / 1e9
+            centres = []
+            events = []
+            for first, last_run in qrs_runs_of(
+                    np.argmax(heads["frame"], axis=1)):
+                centre = (first + last_run) / 2
+                if OWNED_LO <= centre < OWNED_HI:
+                    centres.append(centre)
+                    events.append(base + centre / DEVICE_RATE_HZ)
+            refs = [b / ATR_RATE_HZ for b in beats
+                    if base + OWNED_START_S <= b / ATR_RATE_HZ
+                    < base + OWNED_END_S]
+            tp = match_events(events, refs)
+            fn = len(refs) - tp
+            fp = len(events) - tp
+            tp_all += tp
+            fn_all += fn
+            fp_all += fp
+            per_window.append({"start_ns": start_ns, "tp": tp, "fn": fn,
+                               "fp": fp, "events": centres})
+
+    return {
+        "record": record_id,
+        "windows": len(rows),
+        "accepted": len(accepted),
+        "tp": tp_all,
+        "fn": fn_all,
+        "fp": fp_all,
+        "sha256": {
+            "csv": hashlib.sha256(csv_bytes).hexdigest(),
+            "logits": hashlib.sha256(logits_path.read_bytes()).hexdigest(),
+            "atr": hashlib.sha256(atr_bytes).hexdigest(),
+        },
+        "per_window": per_window,
+    }
+
+
+def cmd_score(args) -> int:
+    out_path = Path(args.out)
+    if out_path.exists():
+        raise Refusal(f"output file already exists: {out_path}")
+    seen = set()
+    records = []
+    for rec in args.record:
+        if rec[0] in seen:
+            raise Refusal(f"duplicate record id: {rec[0]}")
+        seen.add(rec[0])
+        records.append(score_record(rec[0], rec[1], rec[2], rec[3]))
+    pooled = {k: sum(r[k] for r in records)
+              for k in ("windows", "accepted", "tp", "fn", "fp")}
+    result = {
+        "tool": "device_parity.py score",
+        "disclaimer": od.DISCLAIMER,
+        "rules": {
+            "atr_rate_hz": ATR_RATE_HZ,
+            "device_rate_hz": DEVICE_RATE_HZ,
+            "match_tol_s": MATCH_TOL_S,
+            "owned_samples": f"{OWNED_LO} <= centre < {OWNED_HI}",
+            "owned_time_s": f"[start + {OWNED_START_S}, "
+                            f"start + {OWNED_END_S})",
+            "beat_codes": sorted(BEAT_CODES),
+        },
+        "records": records,
+        "pooled": pooled,
+    }
+    out_path.write_text(json.dumps(result, indent=2) + "\n",
+                        encoding="utf-8")
+    for r in records:
+        print(f"{r['record']}: windows={r['windows']} "
+              f"accepted={r['accepted']} tp={r['tp']} fn={r['fn']} "
+              f"fp={r['fp']}")
+    print(f"pooled: windows={pooled['windows']} "
+          f"accepted={pooled['accepted']} tp={pooled['tp']} "
+          f"fn={pooled['fn']} fp={pooled['fp']}")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="ECG AI milestone 4: device parity and latency")
@@ -494,12 +717,19 @@ def main(argv=None) -> int:
     p_cmp.add_argument("--out", required=True)
     p_cmp.add_argument("--run", default=None)
 
+    p_score = sub.add_parser("score")
+    p_score.add_argument("--out", required=True)
+    p_score.add_argument("--record", action="append", nargs=4, required=True,
+                         metavar=("ID", "WINDOWS", "LOGITS", "ATR"))
+
     args = parser.parse_args(argv)
     try:
         if args.command == "pack":
             manifest = pack(args.out, args.per_record, args.inputs)
             print(json.dumps(manifest, indent=2))
             return 0
+        if args.command == "score":
+            return cmd_score(args)
         return cmd_compare(args)
     except Refusal as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)

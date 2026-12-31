@@ -13,6 +13,7 @@ Run:  python -m unittest test_device_parity -v   (from tools/ecg-ai)
 
 import hashlib
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,6 +54,50 @@ def heads_bytes(heads):
 
 def window_file_bytes(n=1):
     return np.linspace(0.0, 1.0, 5000 * n).astype("<f8").tobytes()
+
+
+# ---------------------------------------------------------------------------
+# Helpers: hand-made MIT annotation bytes and CSV files for score
+# ---------------------------------------------------------------------------
+
+def atr_word(code, value):
+    if not 0 <= value <= 1023:
+        raise ValueError(f"atr word value out of 10-bit range: {value}")
+    return struct.pack("<H", (code << 10) | value)
+
+
+def atr_end():
+    return struct.pack("<H", 0)
+
+
+def atr_skip(interval):
+    v = interval & 0xFFFFFFFF
+    return (atr_word(59, 0) + struct.pack("<H", (v >> 16) & 0xFFFF)
+            + struct.pack("<H", v & 0xFFFF))
+
+
+def atr_beats(samples):
+    """Absolute ascending beat sample numbers as annotation words: per
+    beat a SKIP of the difference to the previous beat (first from 0),
+    then a beat word with value 0."""
+    out = []
+    prev = 0
+    for s in samples:
+        out.append(atr_skip(s - prev))
+        prev = s
+        out.append(atr_word(8, 0))
+    return b"".join(out)
+
+
+def atr_aux(nbytes):
+    pad = b"\x00" if nbytes % 2 else b""
+    return atr_word(63, nbytes) + bytes(range(nbytes)) + pad
+
+
+def csv_bytes(rows):
+    lines = ["start_ns,result"]
+    lines += [f"{s},{r}" for s, r in rows]
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def make_report(win_bytes, logits_bytes, run="r1", status="OK",
@@ -392,6 +437,231 @@ class TestFileChecks(unittest.TestCase):
         for name, _cols in dp.HEADS:
             np.testing.assert_array_equal(
                 arrays[name], heads[name].astype("<f4").astype(np.float64))
+
+
+# ---------------------------------------------------------------------------
+# score: read_atr
+# ---------------------------------------------------------------------------
+
+class TestReadAtr(unittest.TestCase):
+    def test_normal_beats(self):
+        # the value is the time difference to the previous annotation:
+        # beats at 500 and 500 + 900 = 1400
+        data = atr_word(8, 500) + atr_word(1, 900) + atr_end()
+        self.assertEqual(dp.read_atr(data), [500, 1400])
+
+    def test_non_beat_code_ignored_but_time_counted(self):
+        # code 20 is not a beat code: no sample recorded, but its value
+        # advances the time, so the next beat is at 100 + 300 + 100 = 500
+        data = (atr_word(8, 100) + atr_word(20, 300)
+                + atr_word(8, 100) + atr_end())
+        self.assertEqual(dp.read_atr(data), [100, 500])
+
+    def test_skip_positive_and_negative(self):
+        # +1000: beats at 100 and 100 + 1000 + 400 = 1500
+        data = (atr_word(8, 100) + atr_skip(1000)
+                + atr_word(8, 400) + atr_end())
+        self.assertEqual(dp.read_atr(data), [100, 1500])
+        # -300 after +1000: beats at 100 and 100 + 1000 - 300 + 0 = 800
+        data = (atr_word(8, 100) + atr_skip(1000)
+                + atr_skip(-300) + atr_word(8, 0) + atr_end())
+        self.assertEqual(dp.read_atr(data), [100, 800])
+
+    def test_aux_odd_and_even_length(self):
+        # AUX does not change the time; 100, 200, 300 are differences:
+        # beats at 100, 100 + 200, 300 + 300 = 600
+        data = (atr_word(8, 100) + atr_aux(5) + atr_word(8, 200)
+                + atr_aux(4) + atr_word(8, 300) + atr_end())
+        self.assertEqual(dp.read_atr(data), [100, 300, 600])
+
+    def test_num_sub_chn_no_time_change(self):
+        data = (atr_word(8, 100) + atr_word(60, 3) + atr_word(61, 0)
+                + atr_word(62, 5) + atr_word(8, 300) + atr_end())
+        # no time change from codes 60..62: second beat at 100 + 300 = 400
+        self.assertEqual(dp.read_atr(data), [100, 400])
+
+    def test_missing_end_word_refused(self):
+        with self.assertRaises(dp.Refusal):
+            dp.read_atr(atr_word(8, 500))
+        with self.assertRaises(dp.Refusal):
+            dp.read_atr(b"")
+
+    def test_truncated_aux_refused(self):
+        # AUX of 5 bytes but only 3 payload bytes present, no pad
+        data = atr_word(8, 100) + atr_word(63, 5) + b"\x01\x02\x03"
+        with self.assertRaises(dp.Refusal):
+            dp.read_atr(data)
+
+    def test_negative_skip_below_previous_beat_refused(self):
+        # a negative SKIP that would put the next beat at 200, before
+        # the previous beat at 500, is refused
+        data = atr_word(8, 500) + atr_skip(-300) + atr_word(8, 0) + atr_end()
+        with self.assertRaises(dp.Refusal):
+            dp.read_atr(data)
+
+
+# ---------------------------------------------------------------------------
+# score: match_events
+# ---------------------------------------------------------------------------
+
+class TestMatchEvents(unittest.TestCase):
+    def test_match_at_0p1_s(self):
+        # |1.0 - 1.1| = 0.1 <= 0.15: a true positive
+        self.assertEqual(dp.match_events([1.0], [1.1]), 1)
+
+    def test_miss_at_0p2_s(self):
+        # |1.0 - 1.2| = 0.2 > 0.15: no match, both counts stay 1
+        self.assertEqual(dp.match_events([1.0], [1.2]), 0)
+
+    def test_two_events_near_one_reference(self):
+        # the first event matches, the second has no reference left
+        self.assertEqual(dp.match_events([1.0, 1.05], [1.0]), 1)
+
+
+# ---------------------------------------------------------------------------
+# score: score_record and cmd_score (synthetic bytes only)
+# ---------------------------------------------------------------------------
+
+class TestScore(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_inputs(self, stem, rows, blocks, beats):
+        csv_path = self.d / f"{stem}.csv"
+        logits_path = self.d / f"{stem}.logits.f32le"
+        atr_path = self.d / f"{stem}.atr"
+        csv_path.write_bytes(csv_bytes(rows))
+        logits_path.write_bytes(b"".join(blocks))
+        atr_path.write_bytes(atr_beats(beats) + atr_end())
+        return csv_path, logits_path, atr_path
+
+    def test_rejected_row_keeps_logits_aligned(self):
+        # Window A (start 0): runs at 1500..1510 -> centre 1505, time
+        # 3.01 s. Window C (start 3.5 s): centres 2005 and 3005 -> times
+        # 7.51 s and 9.51 s. The rejected row B in between has no block.
+        # ATR beats at samples 1080 (3.0 s), 2700 (7.5 s), 3424
+        # (9.5111 s). Different runs in the two windows, so a shifted
+        # block would change the counts.
+        rows = [(0, "ACCEPTED"), (1_000_000_000, "REJECTED"),
+                (3_500_000_000, "ACCEPTED")]
+        blocks = [heads_bytes(make_heads(runs=((1500, 1510),))),
+                  heads_bytes(make_heads(runs=((2000, 2010),
+                                               (3000, 3010))))]
+        paths = self.write_inputs("r1", rows, blocks, [1080, 2700, 3424])
+        rec = dp.score_record("r1", *paths)
+        # window A: refs 3.0 and 7.5 s, event 3.01 -> 1 TP, 1 FN
+        # window C: refs 7.5 and 9.5111 s, events 7.51 and 9.51 -> 2 TP
+        self.assertEqual(rec["windows"], 3)
+        self.assertEqual(rec["accepted"], 2)
+        self.assertEqual((rec["tp"], rec["fn"], rec["fp"]), (3, 1, 0))
+        a, c = rec["per_window"]
+        self.assertEqual(a["start_ns"], 0)
+        self.assertEqual((a["tp"], a["fn"], a["fp"]), (1, 1, 0))
+        self.assertEqual(a["events"], [1505.0])
+        self.assertEqual(c["start_ns"], 3_500_000_000)
+        self.assertEqual((c["tp"], c["fn"], c["fp"]), (2, 0, 0))
+        self.assertEqual(c["events"], [2005.0, 3005.0])
+        for key, path in zip(("csv", "logits", "atr"), paths):
+            self.assertEqual(rec["sha256"][key],
+                             hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def test_centre_boundaries(self):
+        # Window 1: centre 1000 kept, centre 3999.5 kept.
+        # Window 2: centre 999.5 dropped, centre 4000 dropped.
+        rows = [(0, "ACCEPTED"), (2_000_000_000, "ACCEPTED")]
+        blocks = [heads_bytes(make_heads(runs=((999, 1001),
+                                               (3998, 4001)))),
+                  heads_bytes(make_heads(runs=((998, 1001),
+                                               (4000, 4000))))]
+        paths = self.write_inputs("r2", rows, blocks, [1080])
+        rec = dp.score_record("r2", *paths)
+        w1, w2 = rec["per_window"]
+        self.assertEqual(w1["events"], [1000.0, 3999.5])
+        self.assertEqual(w2["events"], [])
+        # window 1: events at 2.0 s (centre 1000 / 500) and 7.999 s;
+        # the single ref 3.0 s matches neither within 0.15 s, so
+        # hand-computed: tp 0, fn 1, fp 2
+        self.assertEqual((w1["tp"], w1["fn"], w1["fp"]), (0, 1, 2))
+        # window 2 (start 2 s): refs would be in [4, 10) s, 3.0 s is not;
+        # no events kept either
+        self.assertEqual((w2["tp"], w2["fn"], w2["fp"]), (0, 0, 0))
+        self.assertEqual((rec["tp"], rec["fn"], rec["fp"]), (0, 1, 2))
+
+    def test_wrong_logits_size_refused(self):
+        rows = [(0, "ACCEPTED"), (1_000_000_000, "ACCEPTED")]
+        blocks = [heads_bytes(make_heads())]  # only one of two blocks
+        paths = self.write_inputs("r3", rows, blocks, [1080])
+        with self.assertRaises(dp.Refusal):
+            dp.score_record("r3", *paths)
+
+    def test_non_increasing_start_ns_refused(self):
+        rows = [(1_000_000_000, "ACCEPTED"), (500_000_000, "ACCEPTED")]
+        blocks = [heads_bytes(make_heads()), heads_bytes(make_heads())]
+        paths = self.write_inputs("r4", rows, blocks, [1080])
+        with self.assertRaises(dp.Refusal):
+            dp.score_record("r4", *paths)
+
+    def test_nonfinite_logits_refused(self):
+        heads = make_heads()
+        heads["frame"][7, 3] = np.nan
+        rows = [(0, "ACCEPTED")]
+        paths = self.write_inputs("r5", rows, [heads_bytes(heads)], [1080])
+        with self.assertRaises(dp.Refusal):
+            dp.score_record("r5", *paths)
+
+    def test_duplicate_record_id_refused(self):
+        rows = [(0, "ACCEPTED")]
+        paths = self.write_inputs("r6", rows, [heads_bytes(make_heads())],
+                                  [1080])
+        out = self.d / "result.json"
+        code = dp.main([
+            "score", "--out", str(out),
+            "--record", "dup", *[str(p) for p in paths],
+            "--record", "dup", *[str(p) for p in paths],
+        ])
+        self.assertEqual(code, 2)
+        self.assertFalse(out.exists())
+
+    def test_existing_out_refused_and_unchanged(self):
+        rows = [(0, "ACCEPTED")]
+        paths = self.write_inputs("r7", rows, [heads_bytes(make_heads())],
+                                  [1080])
+        out = self.d / "result.json"
+        out.write_text("stale", encoding="utf-8")
+        code = dp.main([
+            "score", "--out", str(out),
+            "--record", "r7", *[str(p) for p in paths],
+        ])
+        self.assertEqual(code, 2)
+        self.assertEqual(out.read_text(encoding="utf-8"), "stale")
+
+    def test_main_writes_pooled_sums_for_two_records(self):
+        rows_a = [(0, "ACCEPTED")]
+        blocks_a = [heads_bytes(make_heads(runs=((1500, 1510),)))]
+        pa = self.write_inputs("ra", rows_a, blocks_a, [1080])
+        # record B (start 2 s): centre 1505 -> event at 5.01 s; beat at
+        # sample 1800 -> ref 5.0 s, within [4, 10): 1 TP
+        rows_b = [(2_000_000_000, "ACCEPTED")]
+        blocks_b = [heads_bytes(make_heads(runs=((1500, 1510),)))]
+        pb = self.write_inputs("rb", rows_b, blocks_b, [1800])
+        out = self.d / "result.json"
+        code = dp.main([
+            "score", "--out", str(out),
+            "--record", "ra", *[str(p) for p in pa],
+            "--record", "rb", *[str(p) for p in pb],
+        ])
+        self.assertEqual(code, 0)
+        result = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(result["tool"], "device_parity.py score")
+        self.assertEqual(result["disclaimer"], dp.od.DISCLAIMER)
+        self.assertEqual([r["record"] for r in result["records"]],
+                         ["ra", "rb"])
+        self.assertEqual(result["pooled"], {"windows": 2, "accepted": 2,
+                                            "tp": 2, "fn": 0, "fp": 0})
 
 
 if __name__ == "__main__":
