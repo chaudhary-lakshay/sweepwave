@@ -176,7 +176,7 @@ class EcgLogits internal constructor(
  * Experimental, research-only wrapper around the pinned OpenECG INT8 codec: **not for
  * diagnosis** and no clinical claim of any kind.
  *
- * [infer] is blocking and slow (tens of milliseconds per 10 s window): never call it on the
+ * [infer] is blocking and slow (about 0.9 s per 10 s window measured on one SM6115 device): never call it on the
  * engine owner thread or the UI thread. An accepted result is **not** evidence of a clean
  * signal: the network happily classifies artefacts.
  */
