@@ -1,0 +1,265 @@
+diff --git a/src/codec.rs b/src/codec.rs
+index 81cfbd3..5c57db8 100644
+--- a/src/codec.rs
++++ b/src/codec.rs
+@@ -12,8 +12,81 @@
+ //! around the requested samples, which is how the stream uses it.
+ 
+ use crate::dsp::{interp_nan, Res};
++use std::cell::RefCell;
++use std::sync::atomic::{AtomicU8, Ordering};
+ use std::sync::OnceLock;
+ 
++/// Which computation stages may use the AVX2/FMA kernels: bit 1 gemm, bit 2 igemm, bit 4 gelu,
++/// bit 8 softmax; bit 16 replaces the library `round()` in [`quant_act`] by [`round_exact`].
++/// A kernel runs only when its bit is set and the CPU has AVX2 and FMA. Default 15 (all four
++/// kernels on) is the shipped behaviour.
++pub static KERNELS: AtomicU8 = AtomicU8::new(15);
++const KERNEL_GEMM: u8 = 1;
++const KERNEL_IGEMM: u8 = 2;
++const KERNEL_GELU: u8 = 4;
++const KERNEL_SOFTMAX: u8 = 8;
++const KERNEL_EXACT_ROUND: u8 = 16;
++
++/// Round-half-away-from-zero without any library call (parity diagnostic, [`KERNELS`] bit 16).
++pub fn round_exact(v: f32) -> f32 {
++    let t = v as i32;
++    let d = v - t as f32;
++    (t + if d >= 0.5 { 1 } else if d <= -0.5 { -1 } else { 0 }) as f32
++}
++
++/// --- parity trace: a thread-local sink that [`trace`] and friends feed; all of them do
++/// nothing (and compute nothing extra) when no sink is installed on the calling thread.
++type TraceSink = dyn FnMut(&'static str, &[u8]);
++thread_local! {
++    static TRACE: RefCell<Option<Box<TraceSink>>> = const { RefCell::new(None) };
++}
++
++/// Install the trace sink of the calling thread (replaces any previous one).
++pub fn set_trace_sink(f: impl FnMut(&'static str, &[u8]) + 'static) {
++    TRACE.with(|t| *t.borrow_mut() = Some(Box::new(f)));
++}
++
++/// Remove the trace sink of the calling thread.
++pub fn clear_trace_sink() {
++    TRACE.with(|t| *t.borrow_mut() = None);
++}
++
++/// Whether a trace sink is installed on the calling thread.
++pub fn tracing() -> bool {
++    TRACE.with(|t| t.borrow().is_some())
++}
++
++/// Record one trace event; a no-op without a sink.
++pub fn trace(name: &'static str, bytes: &[u8]) {
++    TRACE.with(|t| {
++        if let Some(f) = t.borrow_mut().as_mut() {
++            f(name, bytes);
++        }
++    });
++}
++
++/// Record `v` as little-endian f32 bytes; a no-op without a sink.
++pub fn trace_f32(name: &'static str, v: &[f32]) {
++    if tracing() {
++        let mut b = Vec::with_capacity(v.len() * 4);
++        for &x in v {
++            b.extend_from_slice(&x.to_le_bytes());
++        }
++        trace(name, &b);
++    }
++}
++
++/// Record `v` as little-endian i16 bytes; a no-op without a sink.
++pub fn trace_i16(name: &'static str, v: &[i16]) {
++    if tracing() {
++        let mut b = Vec::with_capacity(v.len() * 2);
++        for &x in v {
++            b.extend_from_slice(&x.to_le_bytes());
++        }
++        trace(name, &b);
++    }
++}
++
+ /// Sampling rate the network was trained at.
+ pub const CODEC_FS: f64 = 500.0;
+ /// Longest window, in samples at [`CODEC_FS`] (512 tokens).
+@@ -153,13 +226,26 @@ impl QW {
+ fn quant_act(x: &[f32], width: usize) -> (Vec<i16>, Vec<f32>) {
+     let mut q = Vec::with_capacity(x.len());
+     let mut sc = Vec::with_capacity(x.len() / width.max(1));
++    let (exact, tr) = (KERNELS.load(Ordering::Relaxed) & KERNEL_EXACT_ROUND != 0, tracing());
++    let mut scaled: Vec<f32> = Vec::new();
+     for row in x.chunks_exact(width.max(1)) {
+         let m = row.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+         let s = if m > 0.0 && m.is_finite() { m / 127.0 } else { 1.0 };
+         let inv = 1.0 / s;
+-        q.extend(row.iter().map(|v| (v * inv).round().clamp(-127.0, 127.0) as i16));
++        for &v in row {
++            let r = v * inv;
++            if tr {
++                scaled.push(r);
++            }
++            q.push((if exact { round_exact(r) } else { r.round() }).clamp(-127.0, 127.0) as i16);
++        }
+         sc.push(s);
+     }
++    if tr {
++        trace_f32("quant.scaled", &scaled);
++        trace_i16("quant.rounded", &q);
++        trace_f32("quant.scales", &sc);
++    }
+     (q, sc)
+ }
+ 
+@@ -174,7 +260,7 @@ fn igemm_acc(x: &[i16], nin: usize, w: &[i16], nout: usize, y: &mut [i32]) {
+     }
+     #[cfg(target_arch = "x86_64")]
+     {
+-        if fma_available() {
++        if fma_available(KERNEL_IGEMM) {
+             // SAFETY: AVX2 present (checked); all pointer reads stay within the lengths
+             // checked above (row indices < rows, pair index < nin/2, columns < nout).
+             unsafe { igemm_avx2(x, nin, w, nout, y, rows) };
+@@ -312,7 +398,7 @@ fn gemm_acc(x: &[f32], nin: usize, wt: &[f32], nout: usize, y: &mut [f32]) {
+     }
+     #[cfg(target_arch = "x86_64")]
+     {
+-        if fma_available() {
++        if fma_available(KERNEL_GEMM) {
+             // SAFETY: the CPU supports AVX2 and FMA (checked above); the kernel only indexes
+             // within the bounds checked at the top of this function.
+             unsafe { gemm_fma(x, nin, wt, nout, y, rows) };
+@@ -323,9 +409,10 @@ fn gemm_acc(x: &[f32], nin: usize, wt: &[f32], nout: usize, y: &mut [f32]) {
+ }
+ 
+ #[cfg(target_arch = "x86_64")]
+-fn fma_available() -> bool {
++fn fma_available(bit: u8) -> bool {
+     static F: OnceLock<bool> = OnceLock::new();
+     *F.get_or_init(|| std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma"))
++        && KERNELS.load(Ordering::Relaxed) & bit != 0
+ }
+ 
+ macro_rules! gemm_body {
+@@ -401,11 +488,11 @@ fn exp32(x: f32) -> f32 {
+ 
+ /// Run an element-wise kernel compiled for AVX2/FMA when the CPU has them.
+ macro_rules! dispatch {
+-    ($name:ident, $fast:ident, $body:ident, ($($a:ident: $t:ty),*)) => {
++    ($name:ident, $fast:ident, $body:ident, ($($a:ident: $t:ty),*), $bit:expr) => {
+         fn $name($($a: $t),*) {
+             #[cfg(target_arch = "x86_64")]
+             {
+-                if fma_available() {
++                if fma_available($bit) {
+                     // SAFETY: AVX2 and FMA are present (checked at run time).
+                     unsafe { $fast($($a),*) };
+                     return;
+@@ -421,8 +508,8 @@ macro_rules! dispatch {
+     };
+ }
+ 
+-dispatch!(gelu, gelu_fma, gelu_body, (v: &mut [f32]));
+-dispatch!(softmax_rows, softmax_fma, softmax_body, (s: &mut [f32], n: usize));
++dispatch!(gelu, gelu_fma, gelu_body, (v: &mut [f32]), KERNEL_GELU);
++dispatch!(softmax_rows, softmax_fma, softmax_body, (s: &mut [f32], n: usize), KERNEL_SOFTMAX);
+ 
+ #[inline(always)]
+ fn softmax_body(s: &mut [f32], n: usize) {
+@@ -808,6 +895,7 @@ impl Codec {
+             return Err("codec: window is all NaN".into());
+         }
+         let mut sig = rank_normalize(&interp_nan(x500));
++        trace_f32("rank", &sig);
+         let t = sig.len().div_ceil(PS) * PS; // zero-pad to a token multiple, like openecg.encode
+         sig.resize(t, 0.0);
+         let n = t / PS;
+@@ -831,33 +919,47 @@ impl Codec {
+                 *o += q;
+             }
+         }
++        trace_f32("tokens", &h);
+         for (c, nrm) in &self.lower {
+             let mut y = c.range(&h, 0, n, 0, n);
++            trace_f32("lower.range", &y);
+             gelu(&mut y);
++            trace_f32("lower.gelu", &y);
+             for (a, r) in y.iter_mut().zip(&h) {
+                 *a += r;
+             }
+             layer_norm(&mut y, nrm);
++            trace_f32("lower.norm", &y);
+             h = y;
+         }
+         let last = self.layers.len().saturating_sub(1);
+         for (li, l) in self.layers.iter().enumerate() {
+             let mut z = h.clone();
+             layer_norm(&mut z, &l.n1);
++            trace_f32("layer.n1", &z);
+             let qkv = l.qkv.apply(&z);
++            trace_f32("layer.qkv", &qkv);
+             match need.filter(|_| li == last) {
+                 None => {
+                     let a = l.out.apply(&attention(&qkv, n, None));
++                    trace_f32("layer.out", &a);
+                     for (v, d) in h.iter_mut().zip(&a) {
+                         *v += d;
+                     }
++                    trace_f32("layer.h1", &h);
+                     let mut z = h.clone();
+                     layer_norm(&mut z, &l.n2);
++                    trace_f32("layer.n2", &z);
+                     let mut f = l.l1.apply(&z);
++                    trace_f32("layer.l1", &f);
+                     gelu(&mut f);
+-                    for (v, d) in h.iter_mut().zip(&l.l2.apply(&f)) {
++                    trace_f32("layer.gelu", &f);
++                    let l2 = l.l2.apply(&f);
++                    trace_f32("layer.l2", &l2);
++                    for (v, d) in h.iter_mut().zip(&l2) {
+                         *v += d;
+                     }
++                    trace_f32("layer.h2", &h);
+                 }
+                 Some(rows) => {
+                     // keys and values from every token, queries and the FFN only where needed
+@@ -897,8 +999,10 @@ impl Codec {
+         let x = up(a, b);
+         let (c, e) = (lo.saturating_sub(2), (hi + 2).min(t));
+         let mut y1 = self.refine1.range(&x, a, t, c, e);
++        trace_f32("refine1", &y1);
+         gelu(&mut y1);
+         let mut y = self.refine2.range(&y1, c, t, lo, hi);
++        trace_f32("refine2", &y);
+         for (v, r) in y.iter_mut().zip(&x[(lo - a) * D..(hi - a) * D]) {
+             *v += r;
+         }
+@@ -926,7 +1030,13 @@ impl Codec {
+         let (tok, t) = self.tokens(x500, None)?;
+         let n = x500.len();
+         let h = self.samples(&tok, t, 0, n);
+-        Ok(Logits { n, frame: self.frame.apply(&h), beat: self.beat.apply(&h), rhythm: self.rhythm.apply(&h) })
++        let frame = self.frame.apply(&h);
++        let beat = self.beat.apply(&h);
++        let rhythm = self.rhythm.apply(&h);
++        trace_f32("head.frame", &frame);
++        trace_f32("head.beat", &beat);
++        trace_f32("head.rhythm", &rhythm);
++        Ok(Logits { n, frame, beat, rhythm })
+     }
+ 
+     /// For each sample index in `at`, the largest probability within ±`half` samples that the
+@@ -1137,9 +1247,12 @@ fn attention(qkv: &[f32], n: usize, rows: Option<&[usize]>) -> Vec<f32> {
+         }
+         s.fill(0.0);
+         gemm_acc(&q, DH, &kt, n, &mut s);
++        trace_f32("attn.scores", &s);
+         softmax_rows(&mut s, n);
++        trace_f32("attn.softmax", &s);
+         o.fill(0.0);
+         gemm_acc(&s, n, &v, DH, &mut o);
++        trace_f32("attn.head", &o);
+         for i in 0..m {
+             out[i * D + h * DH..i * D + (h + 1) * DH].copy_from_slice(&o[i * DH..(i + 1) * DH]);
+         }

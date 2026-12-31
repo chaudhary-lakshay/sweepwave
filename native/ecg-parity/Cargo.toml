@@ -1,0 +1,17 @@
+# ECG parity diagnostic tool (experimental, research only): runs the codec_v7 int8 network
+# with selectable kernels and a stage trace, so desktop and phone logits can be compared.
+# Never packaged in an APK, never distributed; the model is embedded for research only.
+[package]
+name = "ecg-parity"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone: this is a diagnostic tool, not part of any workspace.
+[workspace]
+
+[dependencies]
+openecg-core = { path = "crate/openecg-core", features = ["codec"] }
+
+[profile.release]
+opt-level = 3

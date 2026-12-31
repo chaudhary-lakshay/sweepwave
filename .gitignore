@@ -29,6 +29,8 @@ local.properties
 /evidence/
 /.rust-toolchain-local/
 /native/ecg-codec/target/
+/native/ecg-parity/target/
+/native/ecg-parity/crate/
 /native/out/
 
 /poc06-*-exit.txt
