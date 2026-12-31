@@ -15,7 +15,8 @@ import dev.sweepwave.poc.time.NS_PER_SECOND
  * out with a ticket, detections come back through [EcgWindowMonitor.submit],
  * and the owned central span decides who may claim a detection time.
  *
- * Nothing in the app calls this. No clinical claim, no alarm.
+ * Nothing in the app calls this unless a session was given an [EcgAnalysis],
+ * which is the only caller and is itself opt-in. No clinical claim, no alarm.
  */
 
 /** Grid stride: consecutive windows start 6 s apart and overlap by 4 s. */

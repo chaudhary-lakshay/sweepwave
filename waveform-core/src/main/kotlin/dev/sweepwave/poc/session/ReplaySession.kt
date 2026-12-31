@@ -1,5 +1,6 @@
 package dev.sweepwave.poc.session
 
+import dev.sweepwave.poc.analysis.EcgAnalysis
 import dev.sweepwave.poc.api.ReplayPlan
 import dev.sweepwave.poc.engine.*
 import dev.sweepwave.poc.geometry.*
@@ -73,7 +74,8 @@ class ReplaySession(
     private val shutdownTimeoutMs: Long = 5000,
     private val profileEnabled:Boolean=false,
     private val fastPlanner:Boolean=false,
-    private val cursorPlanner:Boolean=false
+    private val cursorPlanner:Boolean=false,
+    private val analysis: EcgAnalysis? = null
 ) {
     private data class Command(val action: Control, val receipt: Receipt<Outcome>)
     private data class Config(val token: Attachment, val revision: Long, val views: Map<String,Viewport>)
@@ -132,6 +134,7 @@ class ReplaySession(
     init {
         require(shutdownTimeoutMs in 1..60_000)
         require(!(fastPlanner && cursorPlanner)){"Select only one experimental planner"}
+        analysis?.bind(engine)
         owner=Thread({ runOwner() },"sweepwave-owner").apply { isDaemon=true }
         owner.start()
     }
@@ -322,6 +325,7 @@ class ReplaySession(
                     if(!closing) attachment?.let{enqueueRequest(it)}
                 }
                 produce()
+                analysis?.step(engine)
                 if(profileEnabled && tickCount%25L==0L)publishProfile()
                 synchronized(gate) {
                     if(!closing && commands.isEmpty() && !more && request==null) gate.wait(20)
@@ -334,6 +338,7 @@ class ReplaySession(
             try { engine.stop();publishedStatus=engine.status() } catch(t:Throwable) {
                 synchronized(gate){if(fatal==null)fatal="Owner cleanup failed"}
             }
+            analysis?.close()
             synchronized(gate) {
                 invalidateLatest()
                 while(commands.isNotEmpty()) commands.removeFirst().receipt.finish(Outcome.CANCELLED)
