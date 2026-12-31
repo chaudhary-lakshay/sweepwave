@@ -73,3 +73,58 @@ The text above this heading is the frozen protocol and is unchanged.
 - Noise shape: the noise in the six published 118e files matches em at the same time (correlation at least 0.9999 in the blocks at 300, 540 and 780 s).
 - Gain: the protocol gain is 4.26 dB lower than the published one, at every level. The published gain is reproduced within 0.07 dB when the QRS amplitude comes from the first 300 beats and the noise RMS from the first 300 s of em. That part of em is quieter (trimmed RMS 65.9 counts) than the 900 s the protocol uses (103.8 counts).
 - Consequence: at the same label, our mixtures hold 4.26 dB less noise than the published 118e files. The labels are not comparable with published nstdb results. The protocol definition is kept, because it was frozen first and it describes the noise that is actually mixed in.
+
+### Development results and the choice (no evaluation record opened)
+
+Six candidates were measured on the ten development records. "Harmful em rejected" pools all six levels and includes the milestone 2 checks. Each threshold comes from a grid of quantiles of the unmixed windows (400 steps for one metric, 60 by 60 for a pair) under the 3% and 10% limits. The grid was not refined afterwards.
+
+| Candidate | Harmful em rejected | Harmless ectopic windows rejected | Harmless windows without ectopic beats rejected |
+|---|---|---|---|
+| milestone 2 gate alone | 37.0% | 0.5% | 0.5% |
+| baseline range in 1 s | 40.2% | 2.1% | 3.3% |
+| baseline spread in 2 s | 46.6% | 1.6% | 1.8% |
+| 1 to 5 Hz activity | 57.8% | 3.3% | 1.4% |
+| beat template mismatch | 64.0% | 4.7% | 0.8% |
+| activity between beats | 70.5% | 1.8% | 1.2% |
+| inverse kurtosis of the QRS band | 71.6% | 1.3% | 0.7% |
+| kurtosis and template (chosen) | 77.6% | 5.6% | 0.8% |
+| activity and template | 75.7% | 5.7% | 1.2% |
+| kurtosis and activity | 74.1% | 2.0% | 1.2% |
+
+Ectopic means an atrial, junctional or ventricular ectopic, fusion or escape beat (annotation codes a, A, J, S, V, F, e, j, E) anywhere in the unmixed 10 s window: 611 harmless windows, against 1863 without.
+
+Chosen by the rule: reject when inverse kurtosis > 0.1426 or template mismatch > 0.6740. Known cost: more ectopic windows are lost, 19.2% of the harmless ones in record 201. The rule has no limit for this, so it does not change the choice.
+
+Results with exactly these two constants (percent; "harmless" is the false rejection; FP and FN are relative to the annotated beats in accepted windows):
+
+| Noise, level | Windows | Rejected old, new | Harmful rejected old, new | Harmless rejected old, new | Accepted new | FP old, new | FN old, new |
+|---|---|---|---|---|---|---|---|
+| unmixed | 3000 | 0.8, 5.1 | 2.5, 20.0 | 0.5, 2.0 | 2846 | 3.33, 2.54 | 1.27, 1.08 |
+| em 24 dB | 1490 | 0.6, 6.1 | 0.7, 16.9 | 0.6, 3.6 | 1399 | 4.08, 3.50 | 0.70, 0.60 |
+| em 18 dB | 1490 | 0.7, 7.5 | 1.2, 14.0 | 0.6, 5.7 | 1378 | 4.38, 3.89 | 0.45, 0.40 |
+| em 12 dB | 1490 | 0.7, 20.8 | 1.5, 31.2 | 0.4, 16.1 | 1180 | 8.75, 7.66 | 0.41, 0.37 |
+| em 6 dB | 1490 | 4.7, 66.7 | 3.4, 77.5 | 6.8, 49.4 | 496 | 28.3, 14.8 | 0.68, 0.73 |
+| em 0 dB | 1490 | 35.0, 95.4 | 36.1, 97.3 | 26.4, 80.5 | 69 | 72.0, 24.6 | 5.42, 1.38 |
+| em -6 dB | 1490 | 84.8, 99.9 | 84.8, 99.9 | 84.6, 96.2 | 2 | 107, 7.1 | 23.2, 0.0 |
+| bw 24 dB | 1490 | 3.3, 8.3 | 1.7, 19.6 | 3.6, 6.1 | 1367 | 3.43, 2.78 | 0.90, 0.81 |
+| bw 18 dB | 1490 | 13.2, 18.2 | 10.0, 24.4 | 13.9, 16.9 | 1219 | 3.77, 3.21 | 0.85, 0.75 |
+| bw 12 dB | 1490 | 45.6, 50.1 | 43.8, 52.7 | 46.0, 49.4 | 744 | 3.91, 3.58 | 0.93, 0.81 |
+| bw 6 dB | 1341 | 80.3, 82.9 | 86.1, 89.5 | 77.8, 80.0 | 229 | 4.77, 4.22 | 0.99, 0.93 |
+| bw 0 dB | 447 | 92.4, 94.9 | 96.4, 98.6 | 86.0, 88.9 | 23 | 5.00, 1.09 | 0.83, 1.09 |
+| ma 24 dB | 1490 | 0.8, 6.2 | 0.7, 16.3 | 0.8, 3.8 | 1398 | 3.81, 3.29 | 0.99, 0.81 |
+| ma 18 dB | 1490 | 1.7, 8.6 | 0.6, 17.3 | 2.0, 6.0 | 1362 | 4.82, 4.13 | 0.81, 0.66 |
+| ma 12 dB | 1490 | 13.6, 28.7 | 11.6, 36.0 | 14.8, 24.3 | 1063 | 9.02, 7.57 | 1.37, 1.15 |
+| ma 6 dB | 1490 | 53.2, 84.4 | 56.2, 92.9 | 46.6, 65.5 | 233 | 22.7, 8.04 | 4.70, 1.19 |
+| ma 0 dB | 1490 | 85.9, 94.0 | 90.3, 98.4 | 54.9, 63.0 | 89 | 31.6, 3.68 | 12.8, 1.07 |
+| ma -6 dB | 1192 | 96.6, 97.7 | 98.6, 99.5 | 68.4, 71.1 | 28 | 18.0, 3.48 | 7.27, 1.00 |
+
+- Missing cells, because a mixed sample does not fit 16 bits and is never clipped: bw -6 dB for all ten records, bw 0 dB for all except 100, 201 and 210, bw 6 dB for 116; ma -6 dB for 116 and 118. Rows with missing records are not comparable with the others.
+- False rejection of harmless unmixed windows by record: 201 10.0% (20 of 200, exactly at the selection limit), 208 9.0%, 105 3.7%, all others below 2.5%.
+- No candidate or pair meets G1 to G3 on the development records. The chosen pair misses G2 at 6 dB (66.7% against 70%) and the false event limit of G3 at 12, 6 and 0 dB. As the protocol says, the pair is frozen and the evaluation is run once.
+
+### Declared before the evaluation run
+
+- G1 is judged on harmless windows, as the Scoring section defines false rejection. The share of all unmixed windows is reported beside it. The two readings differ: on the development records the first gives 2.0% pooled and 10.0% worst, the second 5.1% and 19.0% (201), which would fail G1.
+- Mixing is done per record and level. A cell that does not fit 16 bits is left out and listed, never clipped. Rates pool the cells that exist, and a G2 or G3 level with a missing em cell is marked incomplete.
+- The constants are 0.1426 and 0.6740.
+- Before the evaluation the Kotlin gate must give the same decision as the prototype on every development window.
