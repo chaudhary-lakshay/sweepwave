@@ -159,7 +159,7 @@ One 360 Hz synthetic ECG, seed 17, printed by `ecgGateBench --args "synthetic"`.
 .\gradlew.bat --offline -q :waveform-core:ecgGateBench --args "100=<folder>/100.dat,101=<folder>/101.dat,103=<folder>/103.dat <dump folder outside the checkout>"
 ```
 
-The folder needs `.dat`, `.hea` and `SHA256SUMS.txt`. TP, FN and FP came from local reviewer scripts that are not in the repository. For records 100, 101 and 103 the `score` command of milestone 4 now gives the same counts from stored logits. The noise stress columns still cannot be reproduced from the repository alone.
+The folder needs `.dat`, `.hea` and `SHA256SUMS.txt`. TP, FN and FP came from local reviewer scripts that are not in the repository. For records 100, 101 and 103 the `score` command of milestone 4 now gives the same counts, once the logits have been generated: `ecg-parity` with kernel bits 31 matched the desktop reference on all of these windows. The noise stress columns still cannot be reproduced from the repository alone.
 
 ### Limits
 
@@ -250,6 +250,9 @@ The criterion was fixed before the device run and was not changed: logit differe
 - Only 10% of the windows stay within 0.01.
 - The number of QRS runs differs in 4 of 150 windows (1702 desktop runs in total). Two centres moved by more than 1 sample, at most 5 samples (10 ms).
 - The accuracy tables of milestones 1 and 2 come from the desktop. Device output was scored separately in the follow-up below.
+
+These checks passed on the device: a repeated call and four parallel threads gave bit-equal output, wrong length and nonfinite input gave typed errors, and a missing library gave a typed "unavailable".
+
 The follow-up repeated the comparison on all 897 accepted windows of the three records (300, 298 and 299), again with equal input hashes on both sides. The 150 windows above are a subset of these. The criterion was not changed. **It still fails.**
 
 | Output | Largest difference | Class flips (of 4485000 samples) | Flips not allowed |
@@ -282,7 +285,7 @@ The builds with exact rounding are modified diagnostics. They explain the differ
 
 #### Detection on device output
 
-Because the outputs differ, the device logits were scored on their own against the public beat annotations, with the scoring rules of milestone 2. The rules were written down before the device was scored. No pass limit was set.
+Because the outputs differ, the device logits were scored on their own against the public beat annotations, with the scoring rules of milestone 2. The rules were written down before the device was scored. No pass limit was set. The windows were prepared and gated on the desktop and run through the self-test activity, so this covers inference on the device, not window preparation on the device or the live monitor.
 
 | Record | Desktop TP / FN / FP | Device TP / FN / FP |
 | --- | ---: | ---: |
@@ -294,8 +297,6 @@ Because the outputs differ, the device logits were scored on their own against t
 - The device has one false detection more, in record 100, in the window that starts at 240 s.
 - Among detections in the owned spans, 782 windows are identical, 1 differs in count, and in 114 only centres move, by at most 1.5 samples (3 ms).
 - **This is not a claim that device and desktop are equivalent.** It covers QRS detection only, on three clean records that may overlap with the training data.
-
-These checks passed on the device: a repeated call and four parallel threads gave bit-equal output, wrong length and nonfinite input gave typed errors, and a missing library gave a typed "unavailable".
 
 ### Size, latency and memory
 
@@ -408,6 +409,8 @@ native\out\parity\host\ecg-parity.exe run 100.f64 31 stages31.tsv logits31.f32le
 native\out\parity\host\ecg-parity.exe diff stages16.tsv stages31.tsv
 & $py -B tools\ecg-ai\device_parity.py score --out score.json --record 100 100.csv logits.f32le 100.atr
 ```
+
+`logits.f32le` from the self-test gives the device column of the score table, `logits31.f32le` the desktop column.
 
 `compare` exits with 1 when parity fails, which is the expected result today. The lateness figures come from a local reviewer script over the raw times in the stress reports.
 
