@@ -257,8 +257,9 @@ class EcgStressActivity : Activity() {
                 EngineState.ENDED -> {
                     if (endedAt == 0L) endedAt = now
                     val stats = ecgAnalysis?.stats
-                    val accounted = stats == null || stats.ready ==
-                        stats.accepted + stats.refused + stats.failed + stats.queueFull + stats.dropped
+                    val accounted = stats == null || stats.due ==
+                        stats.accepted + stats.refused + stats.failed +
+                        stats.rejected + stats.queueFull + stats.dropped
                     if (ages.finalPosted() && accounted) {
                         endRun("OK", "")
                     } else if (now - endedAt > 5000L) {
@@ -295,7 +296,8 @@ class EcgStressActivity : Activity() {
             val stats = ecgAnalysis?.stats
             if (stats != null) {
                 builder.append('\n')
-                builder.append("WINDOW ready=").append(stats.ready)
+                builder.append("WINDOW due=").append(stats.due)
+                builder.append(" ready=").append(stats.ready)
                 builder.append(" accepted=").append(stats.accepted)
                 builder.append(" rejected=").append(stats.rejected)
                 builder.append(" expired=").append(stats.expired)
@@ -537,6 +539,10 @@ class EcgStressActivity : Activity() {
         out.put("stepNsMax", stats.stepNsMax)
         out.put("windowSteps", stats.windowSteps)
         out.put("windowStepNsTotal", stats.windowStepNsTotal)
+        out.put("due", stats.due)
+        out.put("prepareNsTotal", stats.prepareNsTotal)
+        out.put("prepareNsMax", stats.prepareNsMax)
+        out.put("windowStepNsMax", stats.windowStepNsMax)
         out.put(
             "disabledReason",
             if (stats.disabledReason == null) JSONObject.NULL else stats.disabledReason
@@ -610,7 +616,7 @@ class EcgStressActivity : Activity() {
         private const val DISCLAIMER = "Experimental engineering run, not for diagnosis"
         private const val EXTRA_RUN = "run"
         private const val EXTRA_ANALYSIS = "analysis"
-        private const val REPORT_FORMAT = "sweepwave-ecg-stress-2"
+        private const val REPORT_FORMAT = "sweepwave-ecg-stress-3"
         private const val SECONDS = 60
         private const val TICK_MS = 250L
         private val RUN_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,40}")
