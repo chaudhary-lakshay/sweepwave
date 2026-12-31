@@ -159,7 +159,7 @@ One 360 Hz synthetic ECG, seed 17, printed by `ecgGateBench --args "synthetic"`.
 .\gradlew.bat --offline -q :waveform-core:ecgGateBench --args "100=<folder>/100.dat,101=<folder>/101.dat,103=<folder>/103.dat <dump folder outside the checkout>"
 ```
 
-The folder needs `.dat`, `.hea` and `SHA256SUMS.txt`. TP, FN and FP came from local reviewer scripts that are not in the repository, so those columns cannot be reproduced from the repository alone.
+The folder needs `.dat`, `.hea` and `SHA256SUMS.txt`. TP, FN and FP came from local reviewer scripts that are not in the repository. For records 100, 101 and 103 the `score` command of milestone 4 now gives the same counts from stored logits. The noise stress columns still cannot be reproduced from the repository alone.
 
 ### Limits
 
@@ -249,8 +249,51 @@ The criterion was fixed before the device run and was not changed: logit differe
 
 - Only 10% of the windows stay within 0.01.
 - The number of QRS runs differs in 4 of 150 windows (1702 desktop runs in total). Two centres moved by more than 1 sample, at most 5 samples (10 ms).
-- **The accuracy tables of milestones 1 and 2 come from the desktop. They were not scored again on device output and do not carry over to the device.**
-- Cause, for 149 of 150 windows: the desktop uses AVX2/FMA kernels and arm64 uses the portable ones. With AVX2/FMA switched off in a scratch copy of the upstream crate, the desktop gave bit-equal output to the device. **Window 34 still differed by up to 0.2, unexplained.** The scratch patch is not in the repository, so this check cannot be reproduced from it.
+- The accuracy tables of milestones 1 and 2 come from the desktop. Device output was scored separately in the follow-up below.
+The follow-up repeated the comparison on all 897 accepted windows of the three records (300, 298 and 299), again with equal input hashes on both sides. The 150 windows above are a subset of these. The criterion was not changed. **It still fails.**
+
+| Output | Largest difference | Class flips (of 4485000 samples) | Flips not allowed |
+| --- | ---: | ---: | ---: |
+| Frame | 0.2107 | 1713 | 395 |
+| Beat | 0.2763 | 257 | 47 |
+| Rhythm | 0.1549 | 0 | 0 |
+
+- No window is bit-equal; 68 of 897 stay within 0.01.
+- The number of QRS runs differs in 21 windows. In 2 more, a centre moved by more than 1 sample.
+
+#### Cause
+
+`native/ecg-parity` is a diagnostic build of the pinned upstream crate with a switch for each fast kernel and a hash of each intermediate stage. It is never packaged in an APK.
+
+| Compared over 897 windows | Bit-equal windows |
+| --- | ---: |
+| Device and diagnostic desktop build, fast kernels off, exact rounding | 897 |
+| Device and diagnostic desktop build, fast kernels off | 892 |
+| Desktop reference (wheel) and diagnostic desktop build, fast kernels on, exact rounding | 897 |
+| Desktop reference (wheel) and diagnostic desktop build, fast kernels on | 895 |
+| Device and desktop reference | 0 |
+
+- **The difference comes from the AVX2/FMA version of the float matrix multiplication (`gemm`).** arm64 has no such path in this crate. On the 150 windows, the first differing stage is the attention scores of the first attention layer, in every window. Switching off only `gemm` gives the same output as switching off all four fast kernels, so the integer matrix, GELU and softmax versions change nothing there. The effect of FMA was not separated from that of the summation order.
+- **Window 34 was an error of the control, not of the device.** The desktop control was built for `x86_64-pc-windows-gnu`, where `round()` turned 0.49999997 into 1 instead of 0. One such value in the quantized activations changed the rest of that window. The device and the wheel both round correctly. The device gave the same bytes for window 34 in every run.
+- The JNI library for desktop tests is built with the same toolchain and may have this rounding error. It was not checked for it. It is not the reference.
+- The diagnostic tool was also run as an arm64 program on the device, on the 150 windows. All stage hashes, rank normalization included, are equal to those of the desktop build with fast kernels off and exact rounding. For this run it was placed in its own folder under `/data/local/tmp`, outside the benchmark package, and removed afterwards.
+
+The builds with exact rounding are modified diagnostics. They explain the difference and do not replace the reference.
+
+#### Detection on device output
+
+Because the outputs differ, the device logits were scored on their own against the public beat annotations, with the scoring rules of milestone 2. The rules were written down before the device was scored. No pass limit was set.
+
+| Record | Desktop TP / FN / FP | Device TP / FN / FP |
+| --- | ---: | ---: |
+| 100 | 2262 / 2 / 3 | 2262 / 2 / 4 |
+| 101 | 1846 / 0 / 2 | 1846 / 0 / 2 |
+| 103 | 2069 / 1 / 1 | 2069 / 1 / 1 |
+| Pooled | 6177 / 3 / 6 | 6177 / 3 / 7 |
+
+- The device has one false detection more, in record 100, in the window that starts at 240 s.
+- Among detections in the owned spans, 782 windows are identical, 1 differs in count, and in 114 only centres move, by at most 1.5 samples (3 ms).
+- **This is not a claim that device and desktop are equivalent.** It covers QRS detection only, on three clean records that may overlap with the training data.
 
 These checks passed on the device: a repeated call and four parallel threads gave bit-equal output, wrong length and nonfinite input gave typed errors, and a missing library gave a typed "unavailable".
 
@@ -356,6 +399,16 @@ The self-test reads `windows.f64le` from the app's external files folder `ecg` a
 & $py -B tools\ecg-ai\device_parity.py compare --model $model --windows windows.f64le --report report.json --logits logits.f32le --out result.json
 ```
 
+Build the diagnostic tool, run it, and score stored logits. Kernel bits: 1 `gemm`, 2 integer matrix, 4 GELU, 8 softmax, 16 exact rounding; 15 is upstream behaviour, 16 matched the device and 31 matched the wheel:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build-EcgParity.ps1
+native\out\parity\host\ecg-parity.exe run 100.f64 16 stages16.tsv logits16.f32le
+native\out\parity\host\ecg-parity.exe run 100.f64 31 stages31.tsv logits31.f32le
+native\out\parity\host\ecg-parity.exe diff stages16.tsv stages31.tsv
+& $py -B tools\ecg-ai\device_parity.py score --out score.json --record 100 100.csv logits.f32le 100.atr
+```
+
 `compare` exits with 1 when parity fails, which is the expected result today. The lateness figures come from a local reviewer script over the raw times in the stress reports.
 
 ### Limits
@@ -372,7 +425,7 @@ Milestones 1 (desktop inference), 2 (window preparation and quality gate), 3 (co
 
 Open before milestone 5 (markers):
 
-- Device output does not match the desktop within the fixed limit, and its accuracy has not been scored.
+- Device output does not match the desktop within the fixed limit. The cause is known and not removed. QRS detection on device output was scored on three records only; other outputs were not scored.
 - The gate does not reliably reject electrode motion noise.
 - There is no rule for beats at window boundaries.
 - Training overlap is not excluded.
