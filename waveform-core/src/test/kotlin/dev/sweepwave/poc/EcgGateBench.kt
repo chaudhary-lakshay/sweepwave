@@ -29,7 +29,7 @@ import kotlin.math.sin
  * record prints REJECTED and makes the run exit nonzero.
  *
  * Usage:
- *   gradlew :waveform-core:ecgGateBench --args "id=path.dat[,id=path.dat] [dumpFolder]"
+ *   gradlew :waveform-core:ecgGateBench --args "id=path.dat[,id=path.dat] [dumpFolder] [all]"
  *   gradlew :waveform-core:ecgGateBench --args "synthetic"
  *   gradlew :waveform-core:ecgGateBench --args "monitor id=path.dat[,id=path.dat]"
  *
@@ -47,6 +47,13 @@ import kotlin.math.sin
  * it lies under the git root found by walking up for a .git directory. When
  * present, each record additionally writes <id>.csv (one row per window) and
  * <id>.f64 (accepted windows only, 5000 little-endian doubles each).
+ *
+ * The third argument, exactly the word `all`, is allowed only with a dumpFolder:
+ * each record then also writes <id>.all.f64 with 5000 little-endian doubles for
+ * every csv row that has metrics (accepted or rejected), in csv order. Accepted
+ * windows use the window copy; rejected windows with metrics are re-resampled
+ * with [EcgWindowPreparer.resample] from the same samples prepare() uses. The
+ * file is streamed window by window. Any other third argument is an error.
  * Raw samples are never printed to stdout.
  */
 object EcgGateBench {
@@ -62,7 +69,7 @@ object EcgGateBench {
 
     @JvmStatic fun main(args: Array<String>) {
         require(args.isNotEmpty()) {
-            "Usage: gradlew :waveform-core:ecgGateBench --args \"id=path.dat[,id=path.dat] [dumpFolder]\"" +
+            "Usage: gradlew :waveform-core:ecgGateBench --args \"id=path.dat[,id=path.dat] [dumpFolder] [all]\"" +
                 " or --args \"synthetic\" for the synthetic artifact table (reads no file)" +
                 " or --args \"monitor id=path.dat[,id=path.dat]\" for the window monitor cross-check"
         }
@@ -79,11 +86,18 @@ object EcgGateBench {
         val dumpFolder = if (args.size >= 2) {
             File(args[1]).absoluteFile.also { requireDumpFolderOutsideCheckout(it) }
         } else null
-        if (args.size > 2) error("Too many arguments; dumpFolder is the only optional argument")
+        val dumpAll = when (args.size) {
+            3 -> {
+                require(args[2] == "all") { "The third argument must be exactly \"all\"" }
+                true
+            }
+            else -> false
+        }
+        if (args.size > 3) error("Too many arguments; the optional arguments are dumpFolder and \"all\"")
         var rejected = 0
         val totals = ReasonTally()
         for ((id, path) in requests) {
-            val tally = runRecord(id, path, dumpFolder)
+            val tally = runRecord(id, path, dumpFolder, dumpAll)
             if (tally == null) rejected++ else merge(totals, tally)
         }
         printTotals(totals)
@@ -148,17 +162,29 @@ object EcgGateBench {
         }
         val header = MitBih.parseHeader(heaFile.readBytes().toString(Charsets.US_ASCII))
         val signal = header.signals[0]
-        if (signal.format != MitBih.FORMAT_212) {
-            println("ECG $id REJECTED format ${signal.format} is not 212"); return null
+        val formats = header.signals.map { it.format }
+        val adc: IntArray
+        val invalidMarker: Int
+        when {
+            formats.all { it == MitBih.FORMAT_212 } -> {
+                adc = MitBih.decodeFormat212(dat.readBytes(), header.sampleCount.toInt())
+                invalidMarker = MitBih.INVALID_SAMPLE
+            }
+            formats.all { it == MitBih.FORMAT_16 } -> {
+                adc = MitBih.decodeFormat16(dat.readBytes(), header.sampleCount.toInt())
+                invalidMarker = MitBih.INVALID_SAMPLE_16
+            }
+            else -> {
+                println("ECG $id REJECTED formats $formats are not all 212 or all 16"); return null
+            }
         }
         if (signal.gain <= 0) {
             println("ECG $id REJECTED non-positive gain ${signal.gain}"); return null
         }
-        val adc = MitBih.decodeFormat212(dat.readBytes(), header.sampleCount.toInt())
         val gain = signal.gain.toDouble()
         val values = DoubleArray(adc.size) { (adc[it] - signal.adcZero) / gain }
         val qualities = ByteArray(adc.size) {
-            if (adc[it] == MitBih.INVALID_SAMPLE) SampleQuality.INVALID.ordinal.toByte()
+            if (adc[it] == invalidMarker) SampleQuality.INVALID.ordinal.toByte()
             else SampleQuality.VALID.ordinal.toByte()
         }
         val timeline = RegularTimeline(SampleRate(header.sampleRateHz.toLong()), 0, header.sampleCount)
@@ -166,7 +192,7 @@ object EcgGateBench {
     }
 
     /** Returns the tally for a verified record, or null when the record was REJECTED. */
-    private fun runRecord(id: String, datPath: String, dumpFolder: File?): ReasonTally? {
+    private fun runRecord(id: String, datPath: String, dumpFolder: File?, dumpAll: Boolean): ReasonTally? {
         val loaded = loadVerifiedRecord(id, datPath) ?: return null
         val channel = loaded.channel
         val snapshot = TraceSnapshot(channel, 0, loaded.values, loaded.qualities)
@@ -174,6 +200,11 @@ object EcgGateBench {
         val tally = ReasonTally()
         val csv = StringBuilder()
         val acceptedOut = mutableListOf<DoubleArray>()
+        // Streaming sink for <id>.all.f64: one 5000-double block per csv row with
+        // metrics, written window by window; no list of all-window values is kept.
+        val allSink = if (dumpFolder != null && dumpAll)
+            File(dumpFolder, "$id.all.f64").outputStream().buffered() else null
+        val block = ByteBuffer.allocate(OUTPUT_SAMPLES * 8).order(ByteOrder.LITTLE_ENDIAN)
         var start = 0L
         while (start + WINDOW_NS <= timeline.coverageEndNs) {
             val result = EcgWindowPreparer.prepare(snapshot, start)
@@ -189,6 +220,7 @@ object EcgGateBench {
                         .append(fmt(result.metrics.baselineSpanMv)).append(',')
                         .append(fmt(result.metrics.noiseRatio)).append('\n')
                     acceptedOut += result.copyValues()
+                    if (allSink != null) writeWindowBlock(allSink, block, result.copyValues())
                 }
                 is RejectedEcgWindow -> {
                     tally.reasons[result.reason] = (tally.reasons[result.reason] ?: 0) + 1
@@ -198,10 +230,23 @@ object EcgGateBench {
                     else csv.append(fmt(m.rangeMv)).append(',').append(fmt(m.lowestSpanRangeMv))
                         .append(',').append(m.longestExtremeRunNs).append(',')
                         .append(fmt(m.baselineSpanMv)).append(',').append(fmt(m.noiseRatio)).append('\n')
+                    if (allSink != null && m != null) {
+                        // A rejection past FLAT means every gate up to finiteness
+                        // passed, so the same samples resample exactly as in prepare().
+                        val from = timeline.expectedThrough(start - 1)
+                        val to = timeline.expectedThrough(start + WINDOW_NS - 1)
+                        val n = (to - from).toInt()
+                        val base = (from - snapshot.firstSequence).toInt()
+                        val x = DoubleArray(n) { loaded.values[base + it] }
+                        val out = EcgWindowPreparer.resample(timeline.firstOffsetNs,
+                            timeline.rate.numerator, timeline.rate.denominator, from, start, n, x)
+                        writeWindowBlock(allSink, block, out)
+                    }
                 }
             }
             start += STEP_NS
         }
+        allSink?.close()
         printRecord(id, tally)
         if (dumpFolder != null) {
             File(dumpFolder, "$id.csv").writeText("start_ns,result,range,lowest_span,extreme_run_ns,baseline_span,noise_ratio\n" + csv)
@@ -210,6 +255,13 @@ object EcgGateBench {
             File(dumpFolder, "$id.f64").writeBytes(out.array())
         }
         return tally
+    }
+
+    /** Writes one window of 5000 little-endian doubles through the buffered sink. */
+    private fun writeWindowBlock(sink: java.io.OutputStream, block: ByteBuffer, values: DoubleArray) {
+        block.clear()
+        for (v in values) block.putDouble(v)
+        sink.write(block.array(), 0, block.position())
     }
 
     /** Totals for the monitor cross-check mode. */

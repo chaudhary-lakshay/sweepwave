@@ -7,7 +7,8 @@ import java.security.MessageDigest
  * Minimal reader and fail-closed validator for public PhysioNet MIT-BIH Arrhythmia
  * Database v1.0.0 files obtained separately outside this checkout. Nothing here
  * downloads, embeds or bundles recordings. Only WFDB signal format 212 (12-bit,
- * three bytes per multiplexed pair) is supported.
+ * three bytes per multiplexed pair) is supported for record verification;
+ * format 16 (interleaved signed 16-bit) has a decoder only.
  */
 object MitBih {
 
@@ -17,6 +18,12 @@ object MitBih {
 
     /** WFDB format 212 marks unavailable samples with -2048; such records are rejected. */
     const val INVALID_SAMPLE = -2048
+
+    /** WFDB format 16: interleaved signed 16-bit little-endian, two signals. */
+    const val FORMAT_16 = 16
+
+    /** WFDB format 16 marks unavailable samples with -32768; such windows are rejected. */
+    const val INVALID_SAMPLE_16 = -32768
 
     /** A registered public record with verified expectations. Both hashes are required. */
     data class RecordSpec(
@@ -159,6 +166,17 @@ object MitBih {
         return IntArray(pairs) { i ->
             val bits = (bytes[3 * i].toInt() and 255) or ((bytes[3 * i + 1].toInt() and 15) shl 8)
             if (bits >= 2048) bits - 4096 else bits
+        }
+    }
+
+    /** Decode WFDB format 16 first-lead samples: two interleaved signed 16-bit little-endian signals. */
+    fun decodeFormat16(bytes: ByteArray, pairs: Int): IntArray {
+        require(pairs > 0) { "Sample count must be positive" }
+        require(bytes.size == pairs * 4) {
+            "Expected ${pairs * 4} bytes for $pairs format-16 pairs, got ${bytes.size}"
+        }
+        return IntArray(pairs) { i ->
+            (((bytes[4 * i].toInt() and 255) or ((bytes[4 * i + 1].toInt() and 255) shl 8)).toShort().toInt())
         }
     }
 

@@ -87,6 +87,43 @@ class MitBihDecoderTest {
         } catch (e: IllegalArgumentException) { /* pairs must be positive */ }
     }
 
+    /** Encode two 16-bit channels as interleaved signed little-endian format-16 pairs. */
+    private fun encode16(a: IntArray, b: IntArray): ByteArray {
+        require(a.size == b.size)
+        val out = ByteArray(a.size * 4)
+        a.forEachIndexed { i, v ->
+            out[4 * i] = (v and 0xFF).toByte()
+            out[4 * i + 1] = ((v ushr 8) and 0xFF).toByte()
+            out[4 * i + 2] = (b[i] and 0xFF).toByte()
+            out[4 * i + 3] = ((b[i] ushr 8) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    @Test fun decodeFormat16ReadsInterleavedLittleEndian() {
+        // Hand-computed literals: 0x002E = 46, 0x8000 = -32768, 0xFFFF = -1, 0x0000 = 0.
+        val dat = bytes(
+            0x2E, 0x00, 0x34, 0x12, 0x00, 0x80, 0x00, 0x00,
+            0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0xCD, 0xCC) // last signal-1 value 0xCCCD = -13107, never returned
+        // Only signal 0 is returned; the signal-1 bytes above must not leak into it.
+        assertArrayEquals(intArrayOf(46, MitBih.INVALID_SAMPLE_16, -1, 0),
+            MitBih.decodeFormat16(dat, 4))
+        // 16-bit extremes round-trip; varying signal 1 never changes signal 0.
+        assertArrayEquals(intArrayOf(32767, -32768),
+            MitBih.decodeFormat16(encode16(intArrayOf(32767, -32768), intArrayOf(1, -2)), 2))
+        assertArrayEquals(intArrayOf(32767, -32768),
+            MitBih.decodeFormat16(encode16(intArrayOf(32767, -32768), intArrayOf(-2, 1)), 2))
+    }
+
+    @Test fun decodeFormat16RejectsWrongSizeAndZeroCount() {
+        try {
+            MitBih.decodeFormat16(ByteArray(4 * 3 - 1), 3); fail("expected failure")
+        } catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("Expected 12")) }
+        try {
+            MitBih.decodeFormat16(ByteArray(4), 0); fail("expected failure")
+        } catch (e: IllegalArgumentException) { /* pairs must be positive */ }
+    }
+
     @Test fun wrappedChecksumMatchesSixteenBitTruncation() {
         assertEquals(-22131, MitBih.wrappedChecksum(intArrayOf(43405)))
         assertEquals(5, MitBih.wrappedChecksum(intArrayOf(0x1_0005)))
