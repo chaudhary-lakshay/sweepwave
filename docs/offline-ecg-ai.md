@@ -168,6 +168,62 @@ The folder needs `.dat`, `.hea` and `SHA256SUMS.txt`. TP, FN and FP came from lo
 - Only samples inside the window are used, so about 65 ms at each end (130 ms at 250 Hz) is less accurate. This lies outside the central 6 s.
 - No Android or device measurement was made.
 
+## Milestone 3: continuous windows (measured 2026-12-31)
+
+Experimental and opt-in. `EcgWindowMonitor` in the same package walks one ECG channel of a running session in 10 s windows that start every 6 s. The caller runs `poll()` between engine ticks and gives detection times back through `submit(ticket, times)`. It contains no model and no detector, and nothing in the app calls it: `ReplaySession` keeps its engine private. It only reads detached snapshots, never the raw samples in place.
+
+### Behaviour
+
+- **Due:** a window is prepared when all its samples are committed, so a record of exactly 10 s gives one window.
+- **Ownership:** each window owns [start + 2 s, start + 8 s), in integer nanoseconds. Valid detections outside that span are dropped and counted.
+- **Events:** `Ready` (window and ticket), `Rejected` (reason from the milestone 2 gate) or `Expired`. **`Rejected` and `Expired` mean the owned span was not observed. They do not mean "no detections".** An accepted empty list means "observed, nothing detected".
+- **Late results:** a result is refused, and its ticket expires, when the newest sample is more than 12 s past the window end. A window first polled that late gives `Expired`, never `Ready`. The 12 s is an experimental constant, not a clinical value.
+- **Refusals:** `UNKNOWN_TICKET`, `STALE_EPOCH`, `DUPLICATE`, `TOO_LATE`, `INVALID_DETECTION`. One time outside the full window refuses the whole result and leaves the ticket open.
+- **Stop, error, restart:** all open tickets become invalid. A restart begins again at window 0, and an old ticket is refused even if the new one has the same index and start. Pause and end of record keep tickets valid.
+
+### Results
+
+Public records, fed in 1 s steps with 30 s of history. Every window was compared with milestone 2 preparation on the full record.
+
+| Record | Windows | Accepted | Rejected | Expired | Mismatches | Owned time accepted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 300 | 300 | 0 | 0 | 0 | 1800 s |
+| 101 | 300 | 298 | 2 | 0 | 0 | 1788 s |
+| 103 | 300 | 299 | 1 | 0 | 0 | 1794 s |
+| Total | 900 | 897 | 3 (0.33%) | 0 | 0 | 5382 s |
+
+A match means the same decision and reason, and bit-equal values. The three rejections are the `BASELINE_UNSTABLE` windows of milestone 2.
+
+Synthetic ECG through the real replay engine:
+
+| Case | Result |
+| --- | --- |
+| 600 s at 360 Hz | 99 windows, owned spans contiguous, bit-equal |
+| 40 s at 250, 500, 1000 and 360000/1001 Hz, and at 360 Hz with a start offset | All windows delivered, bit-equal |
+| One dropped chunk at 8 s | Windows 0 and 1 rejected, 12 s not observed, later windows accepted |
+| 60 s without polling, then one poll | Windows 0 to 4 `HISTORY_EVICTED`, 5 and 6 `Expired`, 7 and 8 `Ready` |
+
+Retained raw samples and engine counts were identical with and without the monitor. The core suite passed 187 of 187 tests, 20 of them for the monitor.
+
+### Reproduce
+
+```powershell
+.\gradlew.bat --offline :waveform-core:test
+.\gradlew.bat --offline -q :waveform-core:ecgGateBench --args "monitor 100=<folder>/100.dat,101=<folder>/101.dat,103=<folder>/103.dat"
+```
+
+### Limits
+
+- The bench submits empty lists. It checks windows and ownership, not detections. The model has not been run through the monitor.
+- An accepted window is still not a clean window. The electrode motion result of milestone 2 applies unchanged.
+- The first 2 s of a record and the tail after the last owned span belong to no window.
+- Two windows can place one beat on opposite sides of a boundary, so a beat there can be counted twice or lost. There is no merge rule.
+- A gap in the 4 s overlap of two windows rejects both, which leaves 12 s not observed.
+- Lateness is measured in signal time. While the engine is paused or after the record has ended, an unanswered ticket never expires.
+- Tickets dropped by a stop, error or restart give no event. A caller must count every unanswered `Ready` window as not observed.
+- The error state was tested with a simulated engine status, because the replay engine could not be brought into it from a test.
+- The monitor must run on the engine's thread. Its cost was not measured, and no Android or device test was made.
+
 ## Current state
 
-Milestone 1 (desktop inference) and milestone 2 (window preparation and quality gate) are measured on public records and synthetic input. The gate does not reliably reject electrode motion noise. Continuous windows, the JNI module, overlays and device tests have not been started. The Android app and the plotter are unchanged.
+Milestones 1 (desktop inference), 2 (window preparation and quality gate) and 3 (continuous windows) are measured on public records and synthetic input. The gate does not reliably reject electrode motion noise. The model and the window monitor have not been connected to each other or to the app. The JNI module, overlays and device tests have not been started. The Android app and the plotter are unchanged.

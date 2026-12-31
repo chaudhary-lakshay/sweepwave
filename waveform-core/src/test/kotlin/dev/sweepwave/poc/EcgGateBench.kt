@@ -2,6 +2,11 @@ package dev.sweepwave.poc
 
 import dev.sweepwave.poc.analysis.*
 import dev.sweepwave.poc.api.*
+import dev.sweepwave.poc.engine.Availability
+import dev.sweepwave.poc.engine.ChannelCounts
+import dev.sweepwave.poc.engine.ChannelStatus
+import dev.sweepwave.poc.engine.EngineState
+import dev.sweepwave.poc.engine.EngineStatus
 import dev.sweepwave.poc.source.SyntheticSignal
 import dev.sweepwave.poc.store.TraceSnapshot
 import dev.sweepwave.poc.time.*
@@ -26,6 +31,14 @@ import kotlin.math.sin
  * Usage:
  *   gradlew :waveform-core:ecgGateBench --args "id=path.dat[,id=path.dat] [dumpFolder]"
  *   gradlew :waveform-core:ecgGateBench --args "synthetic"
+ *   gradlew :waveform-core:ecgGateBench --args "monitor id=path.dat[,id=path.dat]"
+ *
+ * The `monitor` mode feeds each verified record through [EcgWindowMonitor] via
+ * its internal seam, simulating a session that commits one second of samples
+ * per step, and compares every delivered window with [EcgWindowPreparer] on
+ * the full record at the same start (same acceptance and reason, values
+ * bit-equal). It prints one MON line per record plus a total; a mismatch or a
+ * REJECTED record makes the run exit nonzero.
  *
  * The single word `synthetic` as the only argument prints a table of synthetic
  * artifact cases and reads no file.
@@ -50,10 +63,16 @@ object EcgGateBench {
     @JvmStatic fun main(args: Array<String>) {
         require(args.isNotEmpty()) {
             "Usage: gradlew :waveform-core:ecgGateBench --args \"id=path.dat[,id=path.dat] [dumpFolder]\"" +
-                " or --args \"synthetic\" for the synthetic artifact table (reads no file)"
+                " or --args \"synthetic\" for the synthetic artifact table (reads no file)" +
+                " or --args \"monitor id=path.dat[,id=path.dat]\" for the window monitor cross-check"
         }
         if (args.size == 1 && args[0] == "synthetic") {
             runSynthetic()
+            return
+        }
+        if (args[0] == "monitor") {
+            require(args.size == 2) { "monitor mode takes exactly one argument: id=path.dat[,id=path.dat]" }
+            runMonitorMode(parseRequests(args[1].split(',').map { it.trim() }.filter { it.isNotEmpty() }))
             return
         }
         val requests = parseRequests(args[0].split(',').map { it.trim() }.filter { it.isNotEmpty() })
@@ -109,8 +128,15 @@ object EcgGateBench {
         return names.all { byName[it] == MitBih.sha256Hex(File(folder, it).readBytes()) }
     }
 
-    /** Returns the tally for a verified record, or null when the record was REJECTED. */
-    private fun runRecord(id: String, datPath: String, dumpFolder: File?): ReasonTally? {
+    /** A verified, decoded record ready for measurement. */
+    private class LoadedRecord(val channel: RegularChannel, val values: DoubleArray, val qualities: ByteArray)
+
+    /**
+     * The one verified loading path for both modes: file presence, SHA-256
+     * verification, header format and gain checks, decode. Returns null (after
+     * printing the REJECTED line) when the record must not be measured.
+     */
+    private fun loadVerifiedRecord(id: String, datPath: String): LoadedRecord? {
         val dat = File(datPath)
         if (!dat.isFile) { println("ECG $id REJECTED missing data file $datPath"); return null }
         val folder = dat.absoluteFile.parentFile!!
@@ -136,8 +162,15 @@ object EcgGateBench {
             else SampleQuality.VALID.ordinal.toByte()
         }
         val timeline = RegularTimeline(SampleRate(header.sampleRateHz.toLong()), 0, header.sampleCount)
-        val channel = RegularChannel(id, SignalKind.ECG, "mV", timeline)
-        val snapshot = TraceSnapshot(channel, 0, values, qualities)
+        return LoadedRecord(RegularChannel(id, SignalKind.ECG, "mV", timeline), values, qualities)
+    }
+
+    /** Returns the tally for a verified record, or null when the record was REJECTED. */
+    private fun runRecord(id: String, datPath: String, dumpFolder: File?): ReasonTally? {
+        val loaded = loadVerifiedRecord(id, datPath) ?: return null
+        val channel = loaded.channel
+        val snapshot = TraceSnapshot(channel, 0, loaded.values, loaded.qualities)
+        val timeline = channel.timeline
         val tally = ReasonTally()
         val csv = StringBuilder()
         val acceptedOut = mutableListOf<DoubleArray>()
@@ -177,6 +210,169 @@ object EcgGateBench {
             File(dumpFolder, "$id.f64").writeBytes(out.array())
         }
         return tally
+    }
+
+    /** Totals for the monitor cross-check mode. */
+    private class MonitorTally {
+        var windows = 0
+        var accepted = 0
+        var rejected = 0
+        var expired = 0
+        var mismatches = 0
+        var ownedNs = 0L
+    }
+
+    /**
+     * Monitor cross-check: each verified record is fed through
+     * [EcgWindowMonitor] via its internal seam. The simulated session commits
+     * one second of samples per step (state RUNNING, ENDED on the last step,
+     * epoch 1, watermark at the last committed sample), and the snapshot is
+     * the last 30 s of committed samples. Every Ready window is compared with
+     * [EcgWindowPreparer] on the full record at the same start: same acceptance
+     * and reason, values bit-equal. An empty detection list is submitted to
+     * every Ready ticket.
+     */
+    private fun runMonitorMode(requests: List<Pair<String, String>>) {
+        var rejected = 0
+        var mismatched = 0
+        val totals = MonitorTally()
+        for ((id, path) in requests) {
+            val loaded = loadVerifiedRecord(id, path)
+            if (loaded == null) { rejected++; continue }
+            val tally = runMonitorRecord(loaded)
+            if (tally.mismatches > 0) mismatched++
+            mergeMonitor(totals, tally)
+            println("MON $id windows=${tally.windows} accepted=${tally.accepted}" +
+                " rejected=${tally.rejected} expired=${tally.expired}" +
+                " mismatches=${tally.mismatches}" +
+                " owned_seconds=${fmt(tally.ownedNs.toDouble() / NS_PER_SECOND)}")
+        }
+        println("TOTAL windows=${totals.windows} accepted=${totals.accepted}" +
+            " rejected=${totals.rejected} expired=${totals.expired}" +
+            " mismatches=${totals.mismatches}" +
+            " owned_seconds=${fmt(totals.ownedNs.toDouble() / NS_PER_SECOND)} records=${requests.size}")
+        if (rejected > 0) error("$rejected of ${requests.size} record(s) failed verification")
+        if (mismatched > 0) error("$mismatched record(s) mismatched the full-record comparison")
+    }
+
+    private fun mergeMonitor(into: MonitorTally, from: MonitorTally) {
+        into.windows += from.windows
+        into.accepted += from.accepted
+        into.rejected += from.rejected
+        into.expired += from.expired
+        into.mismatches += from.mismatches
+        into.ownedNs += from.ownedNs
+    }
+
+    private fun runMonitorRecord(loaded: LoadedRecord): MonitorTally {
+        val channel = loaded.channel
+        val timeline = channel.timeline
+        val total = timeline.sampleCount
+        val perStep = timeline.rate.ceilSamples(NS_PER_SECOND).coerceAtMost(total)
+        val historySamples = timeline.rate.ceilSamples(30 * NS_PER_SECOND)
+        val tally = MonitorTally()
+        val full = TraceSnapshot(channel, 0, loaded.values, loaded.qualities)
+        var committed = 0L
+        var watermark = -1L
+        var state = EngineState.RUNNING
+        // One monitor for the whole simulated session; the seam lambdas read
+        // the mutable simulation state.
+        val monitor = EcgWindowMonitor(channel,
+            {
+                EngineStatus(state, 1L, watermark, watermark, null, 0L, null,
+                    listOf(ChannelStatus(channel.id,
+                        ChannelCounts(committed, 0, committed, 0, 0, 0, 0, 0, 0, 0, 0),
+                        Availability.AVAILABLE)),
+                    0L, 0L, null)
+            },
+            {
+                val from = (committed - historySamples).coerceAtLeast(0L)
+                TraceSnapshot(channel, from,
+                    loaded.values.copyOfRange(from.toInt(), committed.toInt()),
+                    loaded.qualities.copyOfRange(from.toInt(), committed.toInt()))
+            })
+        // The grid of this record: every window is polled in time here, so the
+        // monitor must deliver exactly these windows, in index order.
+        var expectedWindows = 0
+        var gridStart = timeline.firstOffsetNs
+        while (gridStart + WINDOW_NS <= timeline.coverageEndNs) {
+            expectedWindows++
+            gridStart += STEP_NS
+        }
+        var expectedIndex = 0L
+        while (true) {
+            val atEnd = committed >= total
+            if (atEnd) {
+                state = EngineState.ENDED
+                watermark = timeline.timeAt(total - 1)
+            } else {
+                committed = (committed + perStep).coerceAtMost(total)
+                watermark = timeline.timeAt(committed - 1)
+            }
+            val events = monitor.poll()
+            for (ev in events) {
+                if (ev.index != expectedIndex) {
+                    tally.mismatches++
+                    println("MON ${channel.id} MISMATCH index=${ev.index} expected=$expectedIndex " +
+                        "start=${ev.startNs}")
+                }
+                expectedIndex++
+                when (ev) {
+                    is Ready -> {
+                        tally.windows++
+                        tally.accepted++
+                        tally.ownedNs += ev.owned.toNs - ev.owned.fromNs
+                        val expected = EcgWindowPreparer.prepare(full, ev.startNs)
+                        if (!sameWindowOutcome(ev.window, expected)) {
+                            tally.mismatches++
+                            println("MON ${channel.id} MISMATCH start=${ev.startNs} " +
+                                "monitor=ACCEPTED " +
+                                "full=${if (expected is EcgWindow) "ACCEPTED" else (expected as RejectedEcgWindow).reason}")
+                        }
+                        // An empty detection list is valid: observed, nothing detected.
+                        val result = monitor.submit(ev.ticket, emptyList())
+                        check(result is Accepted) { "Empty submit must be accepted" }
+                    }
+                    is Rejected -> {
+                        tally.windows++
+                        tally.rejected++
+                        val expected = EcgWindowPreparer.prepare(full, ev.startNs)
+                        if (expected !is RejectedEcgWindow || expected.reason != ev.reason) {
+                            tally.mismatches++
+                            println("MON ${channel.id} MISMATCH start=${ev.startNs} " +
+                                "monitor=${ev.reason} full=${if (expected is EcgWindow) "ACCEPTED" else (expected as RejectedEcgWindow).reason}")
+                        }
+                    }
+                    // Every window is polled in time in this mode, so an Expired is a mismatch.
+                    is Expired -> {
+                        tally.windows++
+                        tally.expired++
+                        tally.mismatches++
+                        println("MON ${channel.id} MISMATCH index=${ev.index} start=${ev.startNs} " +
+                            "monitor=expired full=polled-in-time")
+                    }
+                }
+            }
+            if (atEnd) break
+        }
+        if (tally.windows != expectedWindows) {
+            tally.mismatches++
+            println("MON ${channel.id} MISMATCH windows=${tally.windows} expected=$expectedWindows")
+        }
+        return tally
+    }
+
+    /** Same acceptance and reason; accepted values bit-equal. */
+    private fun sameWindowOutcome(a: EcgWindowResult, b: EcgWindowResult): Boolean {
+        if (a is EcgWindow && b is EcgWindow) {
+            if (a.startNs != b.startNs) return false
+            for (i in 0 until OUTPUT_SAMPLES)
+                if (a.valueAt(i).toBits() != b.valueAt(i).toBits()) return false
+            return true
+        }
+        if (a is RejectedEcgWindow && b is RejectedEcgWindow)
+            return a.reason == b.reason && a.startNs == b.startNs
+        return false
     }
 
     /** Prints the synthetic artifact table; the table reports what happens, with no expected values. */
