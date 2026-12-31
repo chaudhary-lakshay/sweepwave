@@ -226,13 +226,13 @@ Retained raw samples and engine counts were identical with and without the monit
 
 ## Milestone 4: Rust/JNI on Android arm64 (measured 2026-12-31)
 
-Experimental, optional and research only. **Two results are negative: device output does not match the desktop within the limit fixed beforehand, and analysis visibly delays the plotter after the first two windows.** Do not build overlays on this yet.
+Experimental, optional and research only. **One result is negative: device output does not match the desktop within the limit fixed beforehand.** A second one, analysis delaying the plotter, was fixed in a follow-up and measured again. Do not build overlays on this yet.
 
 ### What was added
 
 - `native/ecg-codec`: a Rust JNI library around upstream `openecg-core` at the pinned revision, with the pinned INT8 model compiled in. The build script refuses any other model file and checks that the `.so` holds the model exactly once.
 - `ecg-native`: the Kotlin wrapper. It checks the model's SHA-256 before first use and accepts exactly 5000 finite samples. Every other outcome is a typed failure. Output is typed: 5000 rows with 4 frame, 6 beat and 6 rhythm logits.
-- `EcgAnalysis` in `waveform-core`: connects the milestone 3 monitor to `ReplaySession` through a constructor parameter that is null by default. Inference runs on its own low-priority thread. Window preparation runs on the session's owner thread.
+- `EcgAnalysis` in `waveform-core`: connects the milestone 3 monitor to `ReplaySession` through a constructor parameter that is null by default. Window preparation and inference run on its own low-priority thread. The session's owner thread only claims a due window, copies its samples and collects results.
 - `demo-app/src/ecg`: a self-test and a stress activity, compiled only into the benchmark build and only with `-PecgNativeLibs`. They show engineering counters, no beat times, classes, markers or alarms.
 
 Analysis is connected only in the stress activity, on synthetic ECG. `MainActivity` does not offer it. The renderer was not changed. Default debug and benchmark APKs contain no native ECG library, no model and none of these activities. The default app was not compared on the device with the version before milestone 4.
@@ -273,6 +273,8 @@ One window every 6 s therefore takes about 15% of one core. The self-test PSS in
 
 ### Effect on the plotter
 
+#### First measurement: preparation on the owner thread (35c5ad2)
+
 Synthetic ECG, 12 channels at 1000 Hz, Hairline, 60 s, same APK, six runs alternating analysis off and on. Every run had 720012 of 720012 samples valid. Each run with analysis had 9 of 9 windows accepted.
 
 Lateness is the time an update was published against its 100 ms schedule, relative to the median of the same run. Percentiles are nearest rank over 601 updates.
@@ -291,7 +293,39 @@ Lateness is the time an update was published against its 100 ms schedule, relati
 - The delay follows windows 0 and 1. Of the six updates due right after them in the three runs, five were 88.3 to 140.7 ms late and one was never posted. p95 and p99 do not show this.
 - Preparing a window on the owner thread took 149.2 to 175.1 ms for windows 0 and 1, and 62.2 to 91.7 ms for the other seven. Why the first two cost more was not established. The delays fit this cost, and the skipped update probably has the same cause.
 - Timing recovers within about two updates and the delay does not build up. Later windows stay inside or near the range without analysis.
-- **Before any overlay, window preparation should move off the owner thread and these runs should be repeated.**
+
+#### After the fix: preparation on the analysis thread (f6ec2cc)
+
+Same protocol and device. The limits were fixed before any run with the new build. One run of the old build the same day still showed the stall: at most 90.5 ms late, owner step up to 150.0 ms.
+
+| Per run | Analysis off | Analysis on |
+| --- | ---: | ---: |
+| Lateness p95, ms | 19.6, 37.2, 14.0 | 19.1, 9.8, 20.6 |
+| Lateness p99, ms | 40.9, 53.5, 39.6 | 40.0, 29.4, 39.5 |
+| **Lateness max, ms** | **44.0, 56.6, 46.3** | **52.4, 45.0, 55.4** |
+| Lateness max in the 1.2 s after a due window, ms | 24.3, 56.6, 45.6 | 28.0, 40.4, 13.0 |
+| Longest time between posted updates, ms | 164.3, 168.3, 164.4 | 168.4, 168.7, 168.8 |
+| **Updates never posted** | **0, 0, 0** | **0, 0, 0** |
+| Longest owner step that claims a window, ms | | 4.7, 4.0, 3.4 |
+| Longest preparation, analysis thread, ms | | 187.5, 173.4, 213.4 |
+| Process CPU, % of one core | 53.4, 57.8, 52.1 | 65.8, 65.0, 66.9 |
+| PSS after the run, MB | 67.0, 66.9, 66.6 | 73.5, 73.8, 73.1 |
+| Peak resident memory (VmHWM), MB | 191.1, 191.0, 190.2 | 202.6, 202.2, 202.0 |
+
+| Limit fixed beforehand | Result |
+| --- | --- |
+| Every run complete, 720012 valid samples, 9 windows due and accepted | pass |
+| No update missing | pass |
+| No update more than 100 ms late with analysis on | pass, 55.4 ms |
+| After a due window: at most 5 ms above the worst run without analysis (61.6 ms) | pass, 40.4 ms |
+| After a due window: median at most 10 ms above the runs without analysis | pass, 11.5 ms below |
+| Longest time between updates at most 17 ms above the runs without analysis (185.3 ms) | pass, 168.8 ms |
+| Owner step that claims a window at most 10 ms | pass, 4.7 ms |
+
+- No stall caused by analysis is visible any more. The work did not get cheaper, it moved: CPU and memory cost are unchanged.
+- The median limit alone would not have found the original stall. The maximum and the owner step do.
+- A first attempt at this batch was void: two test scripts overlapped and stopped each other's runs. Five of its six runs left no report. The sixth finished and showed no stall, but is not counted. The table is the complete repeat.
+- Three runs per mode cannot exclude rare stalls.
 
 "Posted" means the canvas was handed to the system, not that it was seen on the display. There is no clean memory figure taken during inference in the stress runs, because the one run sampled that way was disturbed by the sampling.
 
@@ -339,7 +373,6 @@ Milestones 1 (desktop inference), 2 (window preparation and quality gate), 3 (co
 Open before milestone 5 (markers):
 
 - Device output does not match the desktop within the fixed limit, and its accuracy has not been scored.
-- Window preparation delays the plotter after the first two windows.
 - The gate does not reliably reject electrode motion noise.
 - There is no rule for beats at window boundaries.
 - Training overlap is not excluded.
