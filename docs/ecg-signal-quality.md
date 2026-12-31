@@ -62,3 +62,14 @@ On the stage 1 evaluation records, em noise, pooled over the 10 records:
 ## Evaluation run
 
 One run, after the gate and the scorer are committed. It may be restarted after a crash only if no result was seen. The gate, the thresholds and the criteria are not changed afterwards. A failed criterion is reported as failed.
+
+## Results
+
+The text above this heading is the frozen protocol and is unchanged.
+
+### Mixer check (development data only)
+
+- Record 100 at level "none" equals the original samples exactly.
+- Noise shape: the noise in the six published 118e files matches em at the same time (correlation at least 0.9999 in the blocks at 300, 540 and 780 s).
+- Gain: the protocol gain is 4.26 dB lower than the published one, at every level. The published gain is reproduced within 0.07 dB when the QRS amplitude comes from the first 300 beats and the noise RMS from the first 300 s of em. That part of em is quieter (trimmed RMS 65.9 counts) than the 900 s the protocol uses (103.8 counts).
+- Consequence: at the same label, our mixtures hold 4.26 dB less noise than the published 118e files. The labels are not comparable with published nstdb results. The protocol definition is kept, because it was frozen first and it describes the noise that is actually mixed in.
