@@ -6,6 +6,7 @@ import dev.sweepwave.poc.engine.*
 import dev.sweepwave.poc.source.*
 import dev.sweepwave.poc.store.TraceSnapshot
 import dev.sweepwave.poc.time.*
+import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -599,5 +600,213 @@ class EcgWindowMonitorTest {
             fail("Expected IllegalArgumentException")
         } catch (_: IllegalArgumentException) {
         }
+    }
+
+    // ---------- 17. claim() over a full replay ----------
+
+    /**
+     * Runs the engine to ENDED with a claim-driven driver: every Due is
+     * prepared with prepare(due.snapshot, start), rejected windows are
+     * completed with reject(), accepted windows with an empty submit. Returns
+     * the claims and the prepared results in due order.
+     */
+    private fun runClaimToEnd(
+        clock: ManualClock,
+        engine: SessionEngine,
+        monitor: EcgWindowMonitor,
+    ): Pair<List<Due>, List<EcgWindowResult>> {
+        val due = mutableListOf<Due>()
+        val prepared = mutableListOf<EcgWindowResult>()
+        val expiredCount = AtomicLong()
+        fun claim() {
+            val c = monitor.claim()
+            expiredCount.addAndGet(c.expired.size.toLong())
+            for (d in c.due) {
+                val r = EcgWindowPreparer.prepare(d.snapshot, d.ticket.startNs)
+                when (r) {
+                    is RejectedEcgWindow -> assertNull("reject must accept an OPEN ticket", monitor.reject(d.ticket))
+                    is EcgWindow -> assertTrue("empty submit must be Accepted",
+                        monitor.submit(d.ticket, emptyList()) is Accepted)
+                }
+                due += d
+                prepared += r
+            }
+        }
+        var calls = 0
+        while (engine.status().state == EngineState.RUNNING) {
+            check(++calls < 1_000_000) { "Did not drain" }
+            clock.advance(100_000_000L)
+            ticks(engine)
+            claim()
+        }
+        assertEquals(EngineState.ENDED, engine.status().state)
+        claim()
+        assertEquals("a fully answered replay never expires", 0L, expiredCount.get())
+        return due to prepared
+    }
+
+    /**
+     * claim() over one full replay delivers the same indices, starts and
+     * epochs as poll() on a second monitor of the same engine, and
+     * prepare(due.snapshot, start) equals the poll() result bit for bit.
+     */
+    private fun assertClaimMatchesPoll(ch: RegularChannel, faults: List<Fault> = emptyList()) {
+        val (clock, engine) = started(listOf(ch), faults)
+        val monitor = EcgWindowMonitor(engine, ch.id)
+        val (due, prepared) = runClaimToEnd(clock, engine, monitor)
+        val (clock2, engine2) = started(listOf(ch), faults)
+        val monitor2 = EcgWindowMonitor(engine2, ch.id)
+        val pollEvents = runToEnd(clock2, engine2, monitor2, answer = true)
+        assertEquals(pollEvents.size, due.size)
+        for (i in due.indices) {
+            val d = due[i]
+            val ev = pollEvents[i]
+            assertEquals("epoch of index ${d.ticket.index}", ev.epoch, d.ticket.epoch)
+            assertEquals("index $i", ev.index, d.ticket.index)
+            assertEquals("start of index ${d.ticket.index}", ev.startNs, d.ticket.startNs)
+            when (val pr = prepared[i]) {
+                is RejectedEcgWindow -> {
+                    val re = ev as Rejected
+                    assertEquals("reason of index ${d.ticket.index}", re.reason, pr.reason)
+                    assertEquals(re.metrics, pr.metrics)
+                }
+                is EcgWindow -> {
+                    val w = (ev as Ready).window
+                    assertEquals(pr.firstSequence, w.firstSequence)
+                    assertEquals(pr.endSequence, w.endSequence)
+                    assertEquals(pr.metrics, w.metrics)
+                    val pv = pr.copyValues()
+                    val wv = w.copyValues()
+                    assertEquals(pv.size, wv.size)
+                    for (j in pv.indices)
+                        assertEquals("index ${d.ticket.index} value $j",
+                            pv[j].toRawBits(), wv[j].toRawBits())
+                }
+            }
+        }
+    }
+
+    @Test fun claimOverAFullReplayMatchesPollBitForBit() {
+        assertClaimMatchesPoll(channel(count = 216000)) // 600 s at 360 Hz
+    }
+
+    @Test fun claimMatchesPollOnAChannelWithADroppedChunk() {
+        val ch = channel(count = 360 * 40)
+        // The same fault as section 7: compute the ordinal, do not assume 100 ms.
+        val sampleAt8s = ch.timeline.expectedThrough(8 * NS_PER_SECOND)
+        var first = 0L
+        var ordinal = 0L
+        while (true) {
+            val size = ch.timeline.chunkSize(first)
+            if (sampleAt8s < first + size) break
+            first += size
+            ordinal++
+        }
+        assertClaimMatchesPoll(ch, listOf(Fault(ch.id, ordinal, FaultKind.DROP)))
+    }
+
+    // ---------- 18. Late windows at claim ----------
+
+    @Test fun claimExpiresLateWindowsAndTakesNoSnapshotWithoutADue() {
+        val ch = channel(count = 3600)
+        var watermark = -1L
+        var committed = 0L
+        var snapshots = 0
+        fun seamMonitor() = EcgWindowMonitor(
+            ch, { seamStatus(watermarkNs = watermark, committed = committed) },
+            { snapshots++; fullSnapshot(ch) })
+        // Nothing is due (committed 0): no events and no snapshot call.
+        val idle = seamMonitor()
+        val nothing = idle.claim()
+        assertTrue(nothing.expired.isEmpty())
+        assertTrue(nothing.due.isEmpty())
+        assertEquals(0, snapshots)
+        committed = ch.timeline.sampleCount
+        // Exactly end + 12 s is still claimable: one Due, one snapshot call,
+        // and the ticket is a real open ticket.
+        watermark = WINDOW_NS + MAX_RESULT_AGE_NS
+        val exact = seamMonitor()
+        val atBoundary = exact.claim()
+        assertTrue(atBoundary.expired.isEmpty())
+        assertEquals(1, atBoundary.due.size)
+        assertEquals(1, snapshots)
+        val ticket = atBoundary.due[0].ticket
+        assertTrue(exact.submit(ticket, listOf(OWNED_FROM_NS)) is Accepted)
+        // One nanosecond more on a fresh grid: Expired, no ticket, no snapshot.
+        watermark += 1
+        val before = snapshots
+        val late = seamMonitor().claim()
+        assertTrue(late.due.isEmpty())
+        assertEquals(1, late.expired.size)
+        assertEquals(Expired(1L, 0L, 0L, OwnedSpan(2_000_000_000L, 8_000_000_000L)), late.expired[0])
+        assertEquals("No snapshot without a Due", before, snapshots)
+        // Over the whole test exactly one snapshot was taken, by the boundary
+        // monitor; the late monitor and the idle monitor took none.
+        assertEquals(1, snapshots)
+    }
+
+    // ---------- 19. reject() ----------
+
+    @Test fun rejectCompletesATicketOnceAndFollowsTheSharedCheckOrder() {
+        val ch = channel(count = 360 * 16) // windows 0 and 1 both fit
+        val (clock, engine) = started(listOf(ch))
+        val monitor = EcgWindowMonitor(engine, ch.id)
+        advanceWhileRunning(clock, engine, 12 * NS_PER_SECOND)
+        val t0 = monitor.poll().filterIsInstance<Ready>().single().ticket
+        // Null once: OPEN becomes REJECTED and leaves outstanding.
+        assertNull(monitor.reject(t0))
+        // A second reject is DUPLICATE ...
+        assertEquals(EcgRefusal.DUPLICATE, monitor.reject(t0))
+        // ... and a later submit is refused DUPLICATE, never accepted.
+        assertEquals(Refused(EcgRefusal.DUPLICATE), monitor.submit(t0, emptyList()))
+        // A foreign ticket is UNKNOWN_TICKET.
+        val other = EcgWindowMonitor(engine, ch.id)
+        assertEquals(EcgRefusal.UNKNOWN_TICKET, other.reject(t0))
+        // Reject after accept is DUPLICATE.
+        advanceWhileRunning(clock, engine, 18 * NS_PER_SECOND)
+        val t1 = monitor.poll().filterIsInstance<Ready>().single().ticket
+        assertTrue(monitor.submit(t1, emptyList()) is Accepted)
+        assertEquals(EcgRefusal.DUPLICATE, monitor.reject(t1))
+        // After stop the old ticket is STALE_EPOCH, also before any poll.
+        engine.stop()
+        assertEquals(EcgRefusal.STALE_EPOCH, monitor.reject(t1))
+        engine.start()
+        assertEquals(2L, engine.status().epoch)
+        assertEquals(EcgRefusal.STALE_EPOCH, monitor.reject(t1))
+        // Through the seam: a stale epoch on a live state. Committed stops at
+        // 15 s so only window 0 is due.
+        var epoch = 1L
+        val committedTo15s = ch.timeline.expectedThrough(15 * NS_PER_SECOND)
+        val seam = EcgWindowMonitor(
+            ch, { seamStatus(epoch = epoch, watermarkNs = WINDOW_NS, committed = committedTo15s) },
+            { fullSnapshot(ch) })
+        val ts = seam.claim().due.single().ticket
+        epoch = 2L
+        assertEquals(EcgRefusal.STALE_EPOCH, seam.reject(ts))
+        // Too late: a ticket claimed at the exact boundary is one nanosecond
+        // too old a moment later, so its reject is TOO_LATE and, because the
+        // ticket stays OPEN, the refusal repeats.
+        val ch2 = channel(count = 3600)
+        var watermark2 = WINDOW_NS + MAX_RESULT_AGE_NS
+        val seam2 = EcgWindowMonitor(
+            ch2, { seamStatus(watermarkNs = watermark2, committed = ch2.timeline.sampleCount) },
+            { fullSnapshot(ch2) })
+        val tl = seam2.claim().due.single().ticket
+        assertNull("At the exact boundary the ticket is still OPEN", seam2.reject(tl))
+        // A second reject is now DUPLICATE even though the ticket is also late:
+        // the state check comes before the age check.
+        assertEquals(EcgRefusal.DUPLICATE, seam2.reject(tl))
+        // TOO_LATE needs the ticket still OPEN: claim one on a fresh grid at
+        // the exact boundary and reject it one nanosecond over the boundary.
+        val ch3 = channel(count = 3600)
+        var watermark3 = WINDOW_NS + MAX_RESULT_AGE_NS
+        val seam3 = EcgWindowMonitor(
+            ch3, { seamStatus(watermarkNs = watermark3, committed = ch3.timeline.sampleCount) },
+            { fullSnapshot(ch3) })
+        val tl2 = seam3.claim().due.single().ticket
+        watermark3 += 1
+        assertEquals(EcgRefusal.TOO_LATE, seam3.reject(tl2))
+        // The refused ticket stayed OPEN, so the refusal repeats.
+        assertEquals(EcgRefusal.TOO_LATE, seam3.reject(tl2))
     }
 }

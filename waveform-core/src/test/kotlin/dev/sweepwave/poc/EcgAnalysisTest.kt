@@ -2,10 +2,17 @@ package dev.sweepwave.poc
 
 import dev.sweepwave.poc.analysis.EcgAnalysis
 import dev.sweepwave.poc.analysis.EcgAnalysisStats
+import dev.sweepwave.poc.analysis.EcgRejection
+import dev.sweepwave.poc.analysis.EcgWindow
+import dev.sweepwave.poc.analysis.EcgWindowMonitor
+import dev.sweepwave.poc.analysis.EcgWindowPreparer
+import dev.sweepwave.poc.analysis.Ready
+import dev.sweepwave.poc.analysis.RejectedEcgWindow
 import dev.sweepwave.poc.api.RegularChannel
 import dev.sweepwave.poc.api.ReplayPlan
 import dev.sweepwave.poc.api.SignalKind
 import dev.sweepwave.poc.engine.EngineState
+import dev.sweepwave.poc.engine.SessionEngine
 import dev.sweepwave.poc.geometry.Vertex
 import dev.sweepwave.poc.geometry.ViewMode
 import dev.sweepwave.poc.geometry.Viewport
@@ -14,6 +21,7 @@ import dev.sweepwave.poc.session.Control
 import dev.sweepwave.poc.session.Outcome
 import dev.sweepwave.poc.session.FrameMeta
 import dev.sweepwave.poc.session.ReplaySession
+import dev.sweepwave.poc.time.ManualClock
 import dev.sweepwave.poc.time.MonotonicClock
 import dev.sweepwave.poc.time.NS_PER_SECOND
 import dev.sweepwave.poc.time.RegularTimeline
@@ -90,10 +98,10 @@ class EcgAnalysisTest {
         }
     }
 
-    /** ready == accepted + refused + failed + queueFull + dropped. */
+    /** due == accepted + refused + failed + rejected + queueFull + dropped. */
     private fun assertBalanced(stats: EcgAnalysisStats, what: String) {
-        assertEquals("$what: ready must equal the sum of the outcomes",
-            stats.ready, stats.accepted + stats.refused + stats.failed +
+        assertEquals("$what: due must equal the sum of the outcomes",
+            stats.due, stats.accepted + stats.refused + stats.failed + stats.rejected +
             stats.queueFull + stats.dropped)
     }
 
@@ -161,7 +169,7 @@ class EcgAnalysisTest {
             // Tickets 0, 1 and 2 expire (end + 12 s before the watermark)
             // while their jobs are still queued or running: expired 3.
             // Nothing is submitted before the release: accepted 0, refused 0,
-            // failed 0, dropped 0. ready 6 = 0+0+0+3+0 + 3 still queued or
+            // failed 0, dropped 0. due 6 = 0+0+0+0+3+0 + 3 still queued or
             // running.
             advance(s, clock, 12_000)
             assertTrue("Detector must be running", entered.await(8, TimeUnit.SECONDS))
@@ -179,9 +187,9 @@ class EcgAnalysisTest {
             }
             assertTrue("Frames must keep moving", secondWatermark > firstWatermark)
             advance(s, clock, 41_000)
-            waitFor("ready 6") { a.stats.ready == 6L }
+            waitFor("due 6") { a.stats.due == 6L }
             val mid = a.stats
-            assertEquals(6L, mid.ready)
+            assertEquals(6L, mid.due)
             assertEquals(3L, mid.queueFull)
             assertEquals(3L, mid.expired)
             assertEquals(0L, mid.accepted)
@@ -190,7 +198,7 @@ class EcgAnalysisTest {
             assertEquals(0L, mid.dropped)
             // After the release the three unfinished tickets (0 queued+run,
             // 1 and 2 queued) are submitted too late and refused: refused 3,
-            // and the invariant balances: 6 = 0 + 3 + 0 + 3 + 0.
+            // and the invariant balances: 6 = 0 + 3 + 0 + 0 + 3 + 0.
             release.countDown()
             waitFor("refused 3") { a.stats.refused == 3L }
             assertBalanced(a.stats, "blocking detector")
@@ -288,7 +296,7 @@ class EcgAnalysisTest {
             // (due at 16 s) is queued.
             advance(s, clock, 17_000)
             assertTrue("Detector must be running", entered.await(8, TimeUnit.SECONDS))
-            waitFor("ready 2") { a.stats.ready == 2L }
+            waitFor("due 2") { a.stats.due == 2L }
             assertEquals(Outcome.APPLIED, s.submit(command).await(3000))
             // The queued job of the old epoch is dropped, never detected.
             waitFor("dropped 1") { a.stats.dropped == 1L }
@@ -303,7 +311,11 @@ class EcgAnalysisTest {
             waitFor("accepted 3 in the new epoch") { a.stats.accepted == 3L }
             assertEquals(1L, a.stats.refused)
             assertEquals(3L, a.stats.accepted)
-            assertEquals(5L, a.stats.ready)
+            // due 5 = accepted 3 + refused 1 + dropped 1; the old result
+            // reached submit() (refused) but the dropped queued job never
+            // passed the gate, so ready is 4.
+            assertEquals(5L, a.stats.due)
+            assertEquals(4L, a.stats.ready)
             assertBalanced(a.stats, "stop/restart")
         } finally {
             release.countDown()
@@ -328,16 +340,17 @@ class EcgAnalysisTest {
         try {
             start(s)
             // At 17 s window 0 (due at 10 s) blocks the worker and window 1
-            // (due at 16 s) is queued: ready 2.
+            // (due at 16 s) is queued: due 2.
             advance(s, clock, 17_000)
             assertTrue("Detector must be running", entered.await(8, TimeUnit.SECONDS))
-            waitFor("ready 2") { a.stats.ready == 2L }
+            waitFor("due 2") { a.stats.due == 2L }
             // The detector is blocked; shutdown must still complete quickly
             // and with CLOSED, without waiting for the detector.
             val result = s.requestShutdown().await(3000)
             assertEquals(CloseOutcome.CLOSED, result.outcome)
-            // The queued job of the shutdown is dropped. The running job stays
-            // unanswered, so ready == dropped + 1 here.
+            // The queued job of the shutdown is dropped. The running job
+            // stays unanswered and its result is thrown away: dropped 1,
+            // due 2, ready 0.
             assertEquals(1L, a.stats.dropped)
             val frozen = a.stats
             // After the release the thread ends and throws the result away;
@@ -481,4 +494,332 @@ class EcgAnalysisTest {
     }
 
     // ---------- 11. The invariant is asserted by every finished run above ----------
+
+    // ---------- 12. D1: preparer and detector share the one analysis thread ----------
+
+    @Test fun preparerAndDetectorRunOnTheAnalysisThreadNeverOnTheOwner() {
+        val threads = CopyOnWriteArrayList<Thread>()
+        val a = EcgAnalysis("ecg",
+            preparer = { snap, start ->
+                threads.add(Thread.currentThread())
+                EcgWindowPreparer.prepare(snap, start)
+            },
+            detector = { w ->
+                threads.add(Thread.currentThread())
+                listOf(w.startNs + 3 * NS_PER_SECOND)
+            })
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            // 23 s record: windows 0, 1, 2 are due (starts 0 s, 6 s, 12 s).
+            advance(s, clock, 24_000)
+            waitFor("accepted 3") { a.stats.accepted == 3L }
+            assertEquals(3L, a.stats.due)
+            assertEquals(3L, a.stats.ready)
+            assertEquals(3L, a.stats.accepted)
+            assertTrue("prepareNsTotal must be positive", a.stats.prepareNsTotal > 0)
+            assertTrue("Preparer and detector must have run", threads.isNotEmpty())
+            for (t in threads) {
+                assertEquals("sweepwave-ecg-analysis", t.name)
+                assertNotEquals("sweepwave-owner", t.name)
+            }
+            assertEquals("One analysis thread for all calls", 1,
+                threads.map { it.id }.toSet().size)
+            assertBalanced(a.stats, "D1 threads")
+        } finally {
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 13. D2: a blocked preparer does not stall the session ----------
+
+    @Test fun blockedPreparerKeepsFramesMovingAndBalancesAfterRelease() {
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val a = EcgAnalysis("ecg",
+            preparer = { snap, start ->
+                entered.countDown()
+                release.await(20, TimeUnit.SECONDS)
+                EcgWindowPreparer.prepare(snap, start)
+            },
+            detector = { w -> listOf(w.startNs + 3 * NS_PER_SECOND) })
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            val token = s.attach(view())
+            start(s)
+            // Window 0 (due at watermark 10 s) blocks the one preparer call.
+            advance(s, clock, 12_000)
+            assertTrue("Preparer must be running", entered.await(8, TimeUnit.SECONDS))
+            var firstWatermark = -1L
+            waitFor("first frame") {
+                val l = s.acquire(token) ?: return@waitFor false
+                try { firstWatermark = l.meta(0).watermarkNs; true } finally { l.close() }
+            }
+            advance(s, clock, 14_000)
+            var secondWatermark = -1L
+            waitFor("later frame") {
+                val l = s.acquire(token) ?: return@waitFor false
+                try { secondWatermark = l.meta(0).watermarkNs; true } finally { l.close() }
+            }
+            assertTrue("Frames must keep moving", secondWatermark > firstWatermark)
+            release.countDown()
+            advance(s, clock, 24_000)
+            waitFor("accepted 3") { a.stats.accepted == 3L }
+            assertEquals(3L, a.stats.due)
+            // All three windows are handed out and accepted: at the ~23 s
+            // watermark no window is more than 12 s past its end.
+            assertEquals(3L, a.stats.accepted)
+            assertBalanced(a.stats, "blocked preparer")
+        } finally {
+            release.countDown()
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 14. D3: STOP and RESTART while the preparer is blocked ----------
+
+    @Test fun stopWhilePreparerBlocksCancelsTheOldWindow() {
+        blockedPreparerStopRestartCommon(Control.STOP)
+    }
+
+    @Test fun restartWhilePreparerBlocksCancelsTheOldWindow() {
+        blockedPreparerStopRestartCommon(Control.RESTART)
+    }
+
+    private fun blockedPreparerStopRestartCommon(command: Control) {
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val detectCalls = AtomicLong()
+        val a = EcgAnalysis("ecg",
+            preparer = { snap, start ->
+                entered.countDown()
+                release.await(20, TimeUnit.SECONDS)
+                EcgWindowPreparer.prepare(snap, start)
+            },
+            detector = { w ->
+                detectCalls.incrementAndGet()
+                listOf(w.startNs + 3 * NS_PER_SECOND)
+            })
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            // Window 0 (due at 10 s) blocks the preparer; window 1 (due at
+            // 16 s) is queued.
+            advance(s, clock, 17_000)
+            assertTrue("Preparer must be running", entered.await(8, TimeUnit.SECONDS))
+            waitFor("due 2") { a.stats.due == 2L }
+            assertEquals("Detector must not run while blocked", 0L, detectCalls.get())
+            assertEquals(Outcome.APPLIED, s.submit(command).await(3000))
+            // The queued job of the old epoch is dropped, never prepared.
+            waitFor("dropped 1") { a.stats.dropped == 1L }
+            // RESTART has already started the new epoch; STOP needs a START.
+            if (command == Control.STOP) start(s)
+            release.countDown()
+            // The blocked job of the old epoch finished its preparation in a
+            // stale generation: cancelled after the gate, counted in dropped,
+            // and the detector is never called for it.
+            waitFor("dropped 2") { a.stats.dropped == 2L }
+            // The new epoch behaves as in the existing stop/restart test.
+            advance(s, clock, 41_000, anchorMs = 17_000)
+            waitFor("accepted 3 in the new epoch") { a.stats.accepted == 3L }
+            // due 5 = 2 old-epoch windows + 3 new-epoch ones; the balance is
+            // 5 = accepted 3 + dropped 2.
+            assertEquals(5L, a.stats.due)
+            assertEquals(3L, a.stats.accepted)
+            assertEquals(0L, a.stats.refused)
+            // Only the three new-epoch windows ever reached the detector: the
+            // old window's detector call would make it 4.
+            assertEquals("Detector must never run for the old window", 3L, detectCalls.get())
+            // ready 4 = the three accepted new-epoch windows plus the old
+            // window, which had passed the gate before it was cancelled.
+            assertEquals(4L, a.stats.ready)
+            assertBalanced(a.stats, "blocked stop/restart")
+        } finally {
+            release.countDown()
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 15. D4: shutdown while the preparer is blocked ----------
+
+    @Test fun shutdownWhilePreparerBlocksEndsTheThreadAndFreezesStats() {
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val detectCalls = AtomicLong()
+        val analysisThread = arrayOfNulls<Thread>(1)
+        val a = EcgAnalysis("ecg",
+            preparer = { snap, start ->
+                analysisThread[0] = Thread.currentThread()
+                entered.countDown()
+                release.await(20, TimeUnit.SECONDS)
+                EcgWindowPreparer.prepare(snap, start)
+            },
+            detector = { w ->
+                detectCalls.incrementAndGet()
+                listOf(w.startNs + 3 * NS_PER_SECOND)
+            })
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            // Window 0 (due at 10 s) blocks the preparer.
+            advance(s, clock, 12_000)
+            assertTrue("Preparer must be running", entered.await(8, TimeUnit.SECONDS))
+            // Shutdown completes with CLOSED without waiting for the blocked
+            // preparation.
+            val result = s.requestShutdown().await(3000)
+            assertEquals(CloseOutcome.CLOSED, result.outcome)
+            val frozen = a.stats
+            release.countDown()
+            val t = analysisThread[0]
+            assertNotNull(t)
+            t!!.join(5000)
+            assertFalse("Analysis thread must end", t.isAlive)
+            assertEquals("Detector must never run after shutdown", 0L, detectCalls.get())
+            Thread.sleep(100)
+            assertEquals(frozen, a.stats)
+        } finally {
+            release.countDown()
+            s.requestShutdown().await(6000)
+        }
+    }
+
+    // ---------- 16. D5: a gate-rejected claimed window ----------
+
+    @Test fun rejectedWindowCountsRejectedAndNotReady() {
+        val a = EcgAnalysis("ecg",
+            preparer = { snap, start ->
+                // Window 1 (start 6 s) is gate-rejected; the rest is prepared.
+                if (start == 6_000_000_000L)
+                    RejectedEcgWindow(start, EcgRejection.MISSING_SAMPLE, null)
+                else
+                    EcgWindowPreparer.prepare(snap, start)
+            },
+            detector = { w -> listOf(w.startNs + 3 * NS_PER_SECOND) })
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            advance(s, clock, 24_000)
+            waitFor("rejected 1 and accepted 2") {
+                a.stats.rejected == 1L && a.stats.accepted == 2L
+            }
+            assertEquals(1L, a.stats.rejected)
+            assertEquals(2L, a.stats.accepted)
+            assertEquals(3L, a.stats.due)
+            // The rejected window passed no gate: ready counts only the two
+            // prepared windows.
+            assertEquals(2L, a.stats.ready)
+            assertBalanced(a.stats, "gate rejected")
+        } finally {
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 17. D6: a throwing preparer fails one window only ----------
+
+    @Test fun throwingPreparerFailsOneWindowAndKeepsTheAnalysis() {
+        val calls = AtomicLong()
+        val a = EcgAnalysis("ecg",
+            preparer = { snap, start ->
+                if (calls.incrementAndGet() == 1L) throw RuntimeException("boom")
+                EcgWindowPreparer.prepare(snap, start)
+            },
+            detector = { w -> listOf(w.startNs + 3 * NS_PER_SECOND) })
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            advance(s, clock, 24_000)
+            waitFor("failed 1 and accepted 2") {
+                a.stats.failed == 1L && a.stats.accepted == 2L
+            }
+            assertEquals(1L, a.stats.failed)
+            assertEquals(2L, a.stats.ready)
+            assertEquals(3L, a.stats.due)
+            // A throw in the preparation is a failed window, not a disable.
+            assertNull(a.stats.disabledReason)
+            assertBalanced(a.stats, "throwing preparer")
+            val state = s.status().state
+            assertTrue("Session must survive", state == EngineState.RUNNING ||
+                state == EngineState.ENDED)
+        } finally {
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 18. D7: claimed windows are bit-equal to poll() windows ----------
+
+    @Test fun claimedWindowsAreBitEqualToPollWindows() {
+        // Same plan and same seed on both engines.
+        val planP = plan()
+        // A: a plain monitor on poll().
+        val clockA = ManualClock()
+        val engineA = SessionEngine(planP, clockA, 17)
+        engineA.start()
+        val monitorA = EcgWindowMonitor(engineA, "ecg")
+        val pollWindows = mutableListOf<Pair<Long, EcgWindow>>()
+        fun pollInto() {
+            for (ev in monitorA.poll()) if (ev is Ready)
+                pollWindows += ev.startNs to ev.window
+        }
+        var calls = 0
+        while (engineA.status().state == EngineState.RUNNING) {
+            check(++calls < 1_000_000) { "Did not drain" }
+            clockA.advance(100_000_000L)
+            while (engineA.tick(256)) check(++calls < 2_000_000)
+            pollInto()
+        }
+        assertEquals(EngineState.ENDED, engineA.status().state)
+        pollInto()
+        // B: the same plan and seed through the claim-based analysis.
+        val detected = CopyOnWriteArrayList<EcgWindow>()
+        val a = EcgAnalysis("ecg", detector = { w -> detected += w; emptyList() })
+        val clockB = ManualClock()
+        val engineB = SessionEngine(planP, clockB, 17)
+        a.bind(engineB)
+        engineB.start()
+        try {
+            calls = 0
+            while (engineB.status().state == EngineState.RUNNING) {
+                check(++calls < 1_000_000) { "Did not drain" }
+                clockB.advance(100_000_000L)
+                while (engineB.tick(256)) check(++calls < 2_000_000)
+                a.step(engineB)
+                // Pace the replay with the worker: the whole replay runs in
+                // milliseconds otherwise and windows could overflow the queue
+                // of 2, making the test flaky.
+                waitFor("detected catches up with due") {
+                    detected.size.toLong() == a.stats.due
+                }
+            }
+            while (engineB.tick(256)) check(++calls < 2_000_000)
+            a.step(engineB)
+            waitFor("detected catches up with due") {
+                detected.size.toLong() == a.stats.due
+            }
+            waitFor("three windows detected") { detected.size == 3 }
+            assertEquals("No window may overflow the queue", 0L, a.stats.queueFull)
+            assertEquals(pollWindows.map { it.first }, detected.map { it.startNs })
+            assertEquals(3, pollWindows.size)
+            for (i in detected.indices) {
+                val p = pollWindows[i].second
+                val q = detected[i]
+                assertEquals("firstSequence of window $i", p.firstSequence, q.firstSequence)
+                assertEquals("endSequence of window $i", p.endSequence, q.endSequence)
+                assertEquals("metrics of window $i", p.metrics, q.metrics)
+                val pv = p.copyValues()
+                val qv = q.copyValues()
+                assertEquals(pv.size, qv.size)
+                for (j in pv.indices)
+                    assertEquals("value $j of window $i",
+                        pv[j].toRawBits(), qv[j].toRawBits())
+            }
+        } finally {
+            a.close()
+        }
+    }
 }

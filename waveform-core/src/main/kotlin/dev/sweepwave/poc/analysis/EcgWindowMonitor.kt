@@ -17,6 +17,11 @@ import dev.sweepwave.poc.time.NS_PER_SECOND
  *
  * Nothing in the app calls this unless a session was given an [EcgAnalysis],
  * which is the only caller and is itself opt-in. No clinical claim, no alarm.
+ *
+ * One monitor is driven with either [poll] or [claim], never with both: the
+ * two share the grid, the expiry rule and the ticket bookkeeping, but a ticket
+ * handed out by [claim] carries a detached [TraceSnapshot] so that the window
+ * preparation runs on another thread.
  */
 
 /** Grid stride: consecutive windows start 6 s apart and overlap by 4 s. */
@@ -38,7 +43,7 @@ data class OwnedSpan(val fromNs: Long, val toNs: Long) {
     operator fun contains(timeNs: Long): Boolean = timeNs in fromNs until toNs
 }
 
-internal enum class EcgTicketState { OPEN, ACCEPTED, EXPIRED }
+internal enum class EcgTicketState { OPEN, ACCEPTED, EXPIRED, REJECTED }
 
 /**
  * One handed-out window. A plain class, NOT a data class: identity matters, so
@@ -124,18 +129,38 @@ class Accepted(
 data class Refused(val reason: EcgRefusal) : EcgSubmitResult
 
 /**
+ * One window claimed by [EcgWindowMonitor.claim]: a fresh open ticket and the
+ * detached snapshot its window must be prepared from. The preparation itself
+ * runs on the analysis thread, never on the owner.
+ */
+internal class Due(val ticket: EcgWindowTicket, val snapshot: TraceSnapshot)
+
+/** Result of one [EcgWindowMonitor.claim]: expirations first, then due windows. */
+internal class EcgClaim(val expired: List<Expired>, val due: List<Due>)
+
+/**
  * Isolated, opt-in state machine walking one ECG channel in continuous 10 s
  * windows every 6 s.
  *
  * Owner-confined: call every method on the same thread as the engine, between
- * engine ticks. Only the model inference may run elsewhere, and it may run only
- * on the [EcgWindow], which is a private copy of detached values. The monitor
- * never changes the engine or its samples; it only reads [EngineStatus] and
- * [TraceSnapshot] through the supplied functions.
+ * engine ticks. Only the window preparation behind [claim] and the model
+ * inference may run elsewhere, and they may run only on detached values: the
+ * [TraceSnapshot] of a [Due] and the [EcgWindow], both private copies. The
+ * monitor itself never leaves the owner thread: [poll] prepares windows inline
+ * and [claim] never prepares at all. One monitor is used with either [poll] or
+ * [claim], never with both. The monitor never changes the engine or its
+ * samples; it only reads [EngineStatus] and [TraceSnapshot] through the
+ * supplied functions.
  *
  * Invariant: within one live epoch every due window ends as exactly one of
- * Accepted, Rejected or Expired, provided [poll] keeps being called; an OPEN
- * ticket is the only other state. Submits may arrive in any index order.
+ * Accepted, Rejected or Expired, provided [poll] (or [claim] followed by a
+ * submit or a [reject] per due window) keeps being called; an OPEN ticket is
+ * the only other state. Submits may arrive in any index order.
+ *
+ * A window that is both late and evicted from history is a
+ * Rejected(HISTORY_EVICTED) event in [poll] and an [Expired] event in [claim],
+ * because [claim] applies the lateness rule before any preparation. In both
+ * cases the owned span is UNOBSERVED.
  *
  * Documented limit: the first 2 s of the record and the tail after the last
  * owned span belong to no window. Two neighbouring windows can place one beat
@@ -168,17 +193,15 @@ internal constructor(
         s.channels.first { it.id == channel.id }.counts.committed
 
     /**
-     * Advances the grid. Returns the events of this poll in this order:
-     * expirations (index order), then due windows in index order. An ended
-     * record still delivers its last due windows; ENDED, PAUSED and RUNNING
-     * behave the same. In STOPPED or ERROR every ticket is dropped.
+     * Terminal-state handling, epoch reset and expiry of outstanding tickets.
+     * Returns null in STOPPED or ERROR (every ticket is dropped); otherwise the
+     * current status and the expirations of this call in index order.
      */
-    fun poll(): List<EcgMonitorEvent> {
+    private fun advance(): Pair<EngineStatus?, List<Expired>> {
         val s = status()
-        val events = mutableListOf<EcgMonitorEvent>()
         if (s.state == EngineState.STOPPED || s.state == EngineState.ERROR) {
             outstanding.clear()
-            return events
+            return null to emptyList()
         }
         if (s.epoch != lastEpoch) {
             outstanding.clear()
@@ -196,18 +219,38 @@ internal constructor(
                 expiring += t
             }
         }
-        for (t in expiring.sortedBy { ticket -> ticket.index })
-            events += Expired(t.epoch, t.index, t.startNs, t.owned)
-        // Due windows: due is decided by the committed sample count, because
-        // the watermark stops at the last sample time. One lazy snapshot for
-        // the whole poll.
+        return s to expiring.sortedBy { ticket -> ticket.index }
+            .map { t -> Expired(t.epoch, t.index, t.startNs, t.owned) }
+    }
+
+    /**
+     * The next grid start if its window is fully inside the recorded coverage
+     * and fully committed (the committed sample count decides, because the
+     * watermark stops at the last sample time), else null. Does not advance.
+     */
+    private fun dueStart(s: EngineStatus): Long? {
         val timeline = channel.timeline
-        val committed = committedOf(s)
+        val start = timeline.firstOffsetNs + nextIndex * WINDOW_STRIDE_NS
+        if (start + WINDOW_NS > timeline.coverageEndNs) return null
+        if (committedOf(s) < timeline.expectedThrough(start + WINDOW_NS - 1)) return null
+        return start
+    }
+
+    /**
+     * Advances the grid, preparing every due window on this (owner) thread.
+     * Returns the events of this poll in this order: expirations (index
+     * order), then due windows in index order. An ended record still delivers
+     * its last due windows; ENDED, PAUSED and RUNNING behave the same. In
+     * STOPPED or ERROR every ticket is dropped.
+     */
+    fun poll(): List<EcgMonitorEvent> {
+        val (s0, expired) = advance()
+        val s = s0 ?: return expired
+        val events = mutableListOf<EcgMonitorEvent>()
+        events += expired
         var snap: TraceSnapshot? = null
         while (true) {
-            val start = timeline.firstOffsetNs + nextIndex * WINDOW_STRIDE_NS
-            if (start + WINDOW_NS > timeline.coverageEndNs) break
-            if (committed < timeline.expectedThrough(start + WINDOW_NS - 1)) break
+            val start = dueStart(s) ?: break
             if (snap == null) snap = snapshot()
             when (val result = EcgWindowPreparer.prepare(snap, start)) {
                 is RejectedEcgWindow ->
@@ -228,19 +271,62 @@ internal constructor(
     }
 
     /**
-     * Completes one ticket. Checks run in exactly this order: unknown owner,
-     * stale epoch or terminal state, duplicate, too late, invalid detection
-     * time. A time outside the full window [startNs, endNs) refuses the whole
-     * submit and leaves the ticket OPEN, so a corrected submit is possible.
+     * Advances the grid exactly like [poll] but never prepares: every due
+     * window that is not already too late (the watermark passed its end by more
+     * than MAX_RESULT_AGE_NS) becomes a [Due] with a fresh open ticket and one
+     * lazy detached snapshot shared by this call; a late window is an [Expired]
+     * with no ticket and no snapshot. A due window that turns out to be
+     * rejected once prepared must be completed with [reject]. At most one
+     * snapshot is taken per call, and only when a Due is returned.
      */
-    fun submit(ticket: EcgWindowTicket, detectionTimesNs: List<Long>): EcgSubmitResult {
-        if (ticket.owner !== this) return Refused(EcgRefusal.UNKNOWN_TICKET)
+    internal fun claim(): EcgClaim {
+        val (s0, expired) = advance()
+        val s = s0 ?: return EcgClaim(expired, emptyList())
+        val late = mutableListOf<Expired>()
+        late += expired
+        val due = mutableListOf<Due>()
+        var snap: TraceSnapshot? = null
+        while (true) {
+            val start = dueStart(s) ?: break
+            if (s.watermarkNs - (start + WINDOW_NS) > MAX_RESULT_AGE_NS) {
+                late += Expired(s.epoch, nextIndex, start, ownedSpan(start))
+            } else {
+                if (snap == null) snap = snapshot()
+                val ticket = EcgWindowTicket(this, s.epoch, nextIndex, start)
+                outstanding += ticket
+                due += Due(ticket, snap)
+            }
+            nextIndex++
+        }
+        return EcgClaim(late, due)
+    }
+
+    /**
+     * The checks shared by [submit] and [reject], in exactly this order:
+     * unknown owner, stale epoch, duplicate (an ACCEPTED or REJECTED ticket),
+     * too late (an EXPIRED ticket or an age beyond MAX_RESULT_AGE_NS).
+     */
+    private fun refusal(ticket: EcgWindowTicket): EcgRefusal? {
+        if (ticket.owner !== this) return EcgRefusal.UNKNOWN_TICKET
         val s = status()
         if (s.state == EngineState.STOPPED || s.state == EngineState.ERROR || s.epoch != ticket.epoch)
-            return Refused(EcgRefusal.STALE_EPOCH)
-        if (ticket.state == EcgTicketState.ACCEPTED) return Refused(EcgRefusal.DUPLICATE)
+            return EcgRefusal.STALE_EPOCH
+        if (ticket.state == EcgTicketState.ACCEPTED || ticket.state == EcgTicketState.REJECTED)
+            return EcgRefusal.DUPLICATE
         if (ticket.state == EcgTicketState.EXPIRED || s.watermarkNs - ticket.endNs > MAX_RESULT_AGE_NS)
-            return Refused(EcgRefusal.TOO_LATE)
+            return EcgRefusal.TOO_LATE
+        return null
+    }
+
+    /**
+     * Completes one ticket. The refusal checks are the shared ones, in order:
+     * unknown owner, stale epoch, duplicate, too late, then the invalid
+     * detection time. A time outside the full window [startNs, endNs) refuses
+     * the whole submit and leaves the ticket OPEN, so a corrected submit is
+     * possible.
+     */
+    fun submit(ticket: EcgWindowTicket, detectionTimesNs: List<Long>): EcgSubmitResult {
+        refusal(ticket)?.let { return Refused(it) }
         for (t in detectionTimesNs) {
             if (t < ticket.startNs || t >= ticket.endNs) return Refused(EcgRefusal.INVALID_DETECTION)
         }
@@ -249,5 +335,20 @@ internal constructor(
         val ownedTimes = detectionTimesNs.filter { it in ticket.owned }.sorted()
         return Accepted(ticket.epoch, ticket.index, ticket.owned, ownedTimes,
             detectionTimesNs.size - ownedTimes.size)
+    }
+
+    /**
+     * Completes a claimed ticket as gate-rejected on the analysis thread's
+     * result: null when the ticket was OPEN and is now REJECTED and removed
+     * from outstanding; otherwise the reason of the refusal, in the shared
+     * check order of [submit] — the ticket state does not change. A REJECTED
+     * ticket can never be accepted by a later [submit]: that is refused
+     * DUPLICATE.
+     */
+    internal fun reject(ticket: EcgWindowTicket): EcgRefusal? {
+        refusal(ticket)?.let { return it }
+        ticket.state = EcgTicketState.REJECTED
+        outstanding.remove(ticket)
+        return null
     }
 }

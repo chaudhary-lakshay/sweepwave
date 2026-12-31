@@ -2,6 +2,7 @@ package dev.sweepwave.poc.analysis
 
 import dev.sweepwave.poc.engine.EngineState
 import dev.sweepwave.poc.engine.SessionEngine
+import dev.sweepwave.poc.store.TraceSnapshot
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -18,13 +19,16 @@ fun interface EcgDetector {
  * Counters of one [EcgAnalysis]. Counters are totals over the whole session,
  * over all epochs. Invariant after every finished step, while nothing is
  * still queued or running:
- * `ready == accepted + refused + failed + queueFull + dropped`, i.e. ready =
- * accepted + refused + failed + queueFull + dropped + (still queued or
- * running). [expired] counts monitor events and OVERLAPS [refused], [failed]
- * and [queueFull], because an unanswered ticket expires later.
- * [ownedDetections] is an engineering count: it is NOT a beat count (a beat at
- * a window boundary can be counted twice or lost) and must not be shown as
- * one.
+ * `due == accepted + refused + failed + rejected + queueFull + dropped`, i.e.
+ * due = accepted + refused + failed + rejected + queueFull + dropped + (still
+ * queued or running). [ready] counts the windows that passed the gate once,
+ * when their result is drained: success, detector failure and cancelled after
+ * the gate all count; a failure inside the preparer does not. [expired] counts
+ * monitor events and OVERLAPS [refused], [failed] and [queueFull], because an
+ * unanswered ticket expires later; it also counts windows already late at
+ * claim time, which are not in [due]. [ownedDetections] is an engineering
+ * count: it is NOT a beat count (a beat at a window boundary can be counted
+ * twice or lost) and must not be shown as one.
  */
 data class EcgAnalysisStats(
     val ready: Long = 0,
@@ -42,26 +46,63 @@ data class EcgAnalysisStats(
     val windowSteps: Long = 0,
     val windowStepNsTotal: Long = 0,
     val disabledReason: String? = null,
+    val due: Long = 0,
+    val prepareNsTotal: Long = 0,
+    val prepareNsMax: Long = 0,
+    val windowStepNsMax: Long = 0,
 )
 
-/** Internal result of one finished detector job; no engine or monitor. */
+/**
+ * Internal result of one finished worker job; no engine or monitor.
+ * [prepareNs] is the worker's measured time of the preparer call, null when
+ * the preparer threw (the call never finished) or never ran. [gatePassed] on a
+ * [Cancelled] says whether the window had passed the gate before the job went
+ * stale.
+ */
 private sealed interface JobResult {
-    class Success(val ticket: EcgWindowTicket, val times: List<Long>) : JobResult
-    object Failure : JobResult
+    class Success(val ticket: EcgWindowTicket, val times: List<Long>, val prepareNs: Long) : JobResult
+    class GateRejected(val ticket: EcgWindowTicket, val prepareNs: Long) : JobResult
+    class Failure(val prepareNs: Long?) : JobResult
+    class Cancelled(val gatePassed: Boolean, val prepareNs: Long?) : JobResult
+}
+
+/**
+ * One queued unit of work: a claimed window and the generation it belongs to.
+ * [snapshot] is taken out of the job before the preparer runs, so no path
+ * keeps it while the preparation or the detector runs.
+ */
+private class Job(val ticket: EcgWindowTicket, private var snapshot: TraceSnapshot?, val generation: Long) {
+    /** Removes and returns the snapshot; the job never holds it again. */
+    fun takeSnapshot(): TraceSnapshot =
+        checkNotNull(snapshot) { "Job snapshot already taken" }
+            .also { snapshot = null }
 }
 
 /**
  * Bounded, opt-in detector pipeline for one ECG channel of one ReplaySession.
  * Experimental, not for diagnosis, no alarm: opt-in only, and a session
  * without one behaves exactly as before. [bind] once per instance, [step] on
- * the owner thread only, [close] on shutdown. The window preparation
- * (resampling inside the monitor poll) runs on the owner thread; the detector
- * does not: it runs on one daemon analysis thread. [step] never throws: any
- * Throwable permanently disables the analysis (see
- * [EcgAnalysisStats.disabledReason]) and shuts it down like [close]; the
- * session is never affected.
+ * the owner thread only, [close] on shutdown.
+ *
+ * The owner only copies the retained history of one channel: [step] claims due
+ * windows from the monitor, which hands out one detached [TraceSnapshot] per
+ * claim, and offers every due window to the worker's bounded queue (of 2) with
+ * a non-blocking offer; a full queue counts queueFull. Gating (the window
+ * preparation), resampling and the detector all run on the one daemon analysis
+ * thread, never on the owner. [step] never throws: any Throwable permanently
+ * disables the analysis (see [EcgAnalysisStats.disabledReason]) and shuts it
+ * down like [close]. A throw inside the preparation is now only a failed
+ * window, counted in [EcgAnalysisStats.failed]; it no longer disables the
+ * analysis. The session is never affected.
  */
-class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
+class EcgAnalysis internal constructor(
+    val channelId: String,
+    private val preparer: (TraceSnapshot, Long) -> EcgWindowResult,
+    private val detector: EcgDetector,
+) {
+
+    constructor(channelId: String, detector: EcgDetector) :
+        this(channelId, EcgWindowPreparer::prepare, detector)
 
     /** Immutable snapshot, published at the end of every step. */
     @Volatile
@@ -86,13 +127,25 @@ class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
     private var stepNsMax = 0L
     private var windowStepsTotal = 0L
     private var windowStepNsTotal = 0L
+    private var dueTotal = 0L
+    private var prepareNsTotal = 0L
+    private var prepareNsMax = 0L
+    private var windowStepNsMax = 0L
 
-    private val jobs = ArrayBlockingQueue<Ready>(2)
+    private val jobs = ArrayBlockingQueue<Job>(2)
     private val results = ConcurrentLinkedQueue<JobResult>()
 
     @Volatile private var closed = false
     @Volatile private var worker: Thread? = null
     private var disabled: String? = null
+
+    /**
+     * Written by the owner only. Every job carries the value current at its
+     * creation; a job whose generation no longer matches was invalidated by a
+     * STOP, ERROR, a new epoch or a shutdown and must not reach the detector.
+     */
+    @Volatile
+    private var generation = 0L
 
     /**
      * Creates the monitor for [engine]. An unknown channel id throws
@@ -113,7 +166,9 @@ class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
     /**
      * Owner thread only, once per owner tick. Never throws, not even an
      * Error: any Throwable disables the analysis and shuts it down like
-     * [close]. After close or disable it returns immediately.
+     * [close]. After close or disable it returns immediately. The owner only
+     * claims and drains here; preparation and detection run on the analysis
+     * thread.
      */
     internal fun step(engine: SessionEngine) {
         if (closed || disabled != null) return
@@ -121,44 +176,55 @@ class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
         try {
             val m = monitor ?: return
             val status = engine.status()
-            // 1. STOP, ERROR or a new epoch: drop queued jobs that have not
-            //    started yet; their spans end up unobserved.
+            // 1. STOP, ERROR or a new epoch: invalidate every queued and
+            //    running job of the old epoch by bumping the generation, then
+            //    drop the queued ones; their spans end up unobserved.
             if (status.state == EngineState.STOPPED || status.state == EngineState.ERROR ||
                 status.epoch != lastEpoch) {
+                generation++
                 drainQueueToDropped()
                 lastEpoch = status.epoch
             }
-            // 2. Finished detector results. A failure is NOT submitted: the
-            //    span stays unobserved, which is not "no detections".
+            // 2. Finished worker results, drained by the owner only. A
+            //    failure is NOT submitted: the span stays unobserved, which is
+            //    not "no detections".
             while (true) {
                 val r = results.poll() ?: break
                 when (r) {
                     is JobResult.Success -> {
+                        readyTotal++
+                        countPrepareNs(r.prepareNs)
                         val submitted = m.submit(r.ticket, r.times)
                         if (submitted is Accepted) {
                             acceptedTotal++
                             ownedDetectionsTotal += submitted.detectionTimesNs.size
                         } else refusedTotal++
                     }
-                    is JobResult.Failure -> failedTotal++
+                    is JobResult.GateRejected -> {
+                        countPrepareNs(r.prepareNs)
+                        if (m.reject(r.ticket) == null) rejectedTotal++ else refusedTotal++
+                    }
+                    is JobResult.Failure -> {
+                        r.prepareNs?.let { countPrepareNs(it); readyTotal++ }
+                        failedTotal++
+                    }
+                    is JobResult.Cancelled -> {
+                        r.prepareNs?.let { countPrepareNs(it) }
+                        if (r.gatePassed) readyTotal++
+                        droppedTotal++
+                    }
                 }
             }
-            // 3. Poll the monitor; Ready goes to the job queue without
-            //    blocking, a full queue counts queueFull.
-            var sawWindow = false
-            for (ev in m.poll()) {
-                when (ev) {
-                    is Ready -> {
-                        readyTotal++
-                        sawWindow = true
-                        ensureWorker()
-                        if (!jobs.offer(ev)) queueFullTotal++
-                    }
-                    is Rejected -> {
-                        rejectedTotal++
-                        sawWindow = true
-                    }
-                    is Expired -> expiredTotal++
+            // 3. Claim due windows. Each Due is offered to the job queue
+            //    without blocking, a full queue counts queueFull. The owner
+            //    keeps no snapshot beyond the queued job itself.
+            val claim = m.claim()
+            for (ev in claim.expired) expiredTotal++
+            if (claim.due.isNotEmpty()) {
+                dueTotal += claim.due.size
+                ensureWorker()
+                for (d in claim.due) {
+                    if (!jobs.offer(Job(d.ticket, d.snapshot, generation))) queueFullTotal++
                 }
             }
             // 4. Timing of the whole step.
@@ -166,9 +232,10 @@ class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
             val elapsed = System.nanoTime() - t0
             stepNsTotal += elapsed
             if (elapsed > stepNsMax) stepNsMax = elapsed
-            if (sawWindow) {
+            if (claim.due.isNotEmpty()) {
                 windowStepsTotal++
                 windowStepNsTotal += elapsed
+                if (elapsed > windowStepNsMax) windowStepNsMax = elapsed
             }
             publish()
         } catch (t: Throwable) {
@@ -177,11 +244,18 @@ class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
         }
     }
 
+    /** Owner-confined accounting of one finished preparer call. */
+    private fun countPrepareNs(ns: Long) {
+        prepareNsTotal += ns
+        if (ns > prepareNsMax) prepareNsMax = ns
+    }
+
     /**
      * Idempotent, never throws, never blocks, never joins the analysis
      * thread. Queued jobs are removed (counted in dropped when called on the
-     * owner thread, which it is); the thread is told to end. A detector call
-     * already running is left to finish and its result is thrown away.
+     * owner thread, which it is) and the generation is bumped so a running job
+     * ends up cancelled; the thread is told to end. A preparation or detector
+     * call already running is left to finish and its result is thrown away.
      */
     internal fun close() {
         if (closed) return
@@ -190,6 +264,7 @@ class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
 
     private fun closeInternal() {
         closed = true
+        generation++
         drainQueueToDropped()
         worker?.interrupt()
         // Publish once so dropped jobs of a shutdown are visible in stats.
@@ -209,10 +284,12 @@ class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
             steps = stepsTotal, stepNsTotal = stepNsTotal, stepNsMax = stepNsMax,
             windowSteps = windowStepsTotal, windowStepNsTotal = windowStepNsTotal,
             disabledReason = disabled,
+            due = dueTotal, prepareNsTotal = prepareNsTotal, prepareNsMax = prepareNsMax,
+            windowStepNsMax = windowStepNsMax,
         )
     }
 
-    /** Creates the one analysis thread on the first Ready; never more than one. */
+    /** Creates the one analysis thread on the first Due; never more than one. */
     private fun ensureWorker() {
         if (worker == null) {
             val t = Thread({ runWorker() }, "sweepwave-ecg-analysis")
@@ -228,17 +305,45 @@ class EcgAnalysis(val channelId: String, private val detector: EcgDetector) {
             val job = try {
                 jobs.take()
             } catch (_: InterruptedException) {
-                // An interrupt while the detector ran must not be lost:
+                // An interrupt while a job ran must not be lost:
                 // check the flag before every take().
                 if (closed) return
                 continue
             }
             if (closed) return
             val result = try {
-                JobResult.Success(job.ticket, detector.detect(job.window))
+                val ticket = job.ticket
+                val gen = job.generation
+                if (gen != generation) {
+                    // Stale before any preparation: cancelled, never prepared.
+                    JobResult.Cancelled(false, null)
+                } else {
+                    // The snapshot is taken out of the job before the
+                    // preparer runs, so no path keeps it while the detector
+                    // runs (about a second).
+                    val t0 = System.nanoTime()
+                    val prepared = preparer(job.takeSnapshot(), ticket.startNs)
+                    val prepareNs = System.nanoTime() - t0
+                    when (prepared) {
+                        is RejectedEcgWindow -> JobResult.GateRejected(ticket, prepareNs)
+                        is EcgWindow -> {
+                            if (closed || gen != generation) {
+                                JobResult.Cancelled(true, prepareNs)
+                            } else try {
+                                // No generation check after detect: an old
+                                // result must still reach submit() on the
+                                // owner and be counted as refused.
+                                JobResult.Success(ticket, detector.detect(prepared), prepareNs)
+                            } catch (t: Throwable) {
+                                if (closed) return
+                                JobResult.Failure(prepareNs)
+                            }
+                        }
+                    }
+                }
             } catch (t: Throwable) {
                 if (closed) return
-                JobResult.Failure
+                JobResult.Failure(null)
             }
             results.add(result)
         }
