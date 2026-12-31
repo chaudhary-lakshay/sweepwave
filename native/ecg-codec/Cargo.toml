@@ -1,0 +1,26 @@
+[package]
+name = "sweepwave-ecg"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+# Experimental JNI wrapper around the pinned OpenECG INT8 codec. The model file
+# is provided at build time through SWEEPWAVE_ECG_MODEL (see tools/Build-EcgNative.ps1).
+# No build.rs on purpose: the reviewer generates Cargo.lock and owns the toolchain.
+
+[lib]
+name = "sweepwave_ecg"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openecg-core = { git = "https://github.com/vitaldb/openecg", rev = "d741a4e81f1463a70fc9adceb18dc8372528b56b", features = ["codec"] }
+# Pinned: later jni-sys versions add a proc macro the pinned toolchain must not pull in.
+jni-sys = "=0.3.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+# catch_unwind needs unwinding; "abort" would let a panic cross the JNI boundary.
+panic = "unwind"

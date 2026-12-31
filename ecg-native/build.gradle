@@ -1,0 +1,14 @@
+plugins { id 'org.jetbrains.kotlin.jvm' }
+kotlin { jvmToolchain(17) }
+dependencies { testImplementation 'junit:junit:4.13.2' }
+
+// The host library (tools/Build-EcgNative.ps1 -> native\out\host\sweepwave_ecg.dll) is passed
+// with -PecgHostLib=<path>; without it the native tests are skipped via assumeTrue.
+test {
+    def hostLib = project.findProperty('ecgHostLib')
+    inputs.property 'ecgHostLib', hostLib ?: 'unset'
+    if (hostLib) {
+        systemProperty 'ecg.host.lib', hostLib
+    }
+    testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat 'full' }
+}

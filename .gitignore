@@ -27,6 +27,9 @@ local.properties
 /poc07-*.log
 /poc07-*-exit.txt
 /evidence/
+/.rust-toolchain-local/
+/native/ecg-codec/target/
+/native/out/
 
 /poc06-*-exit.txt
 *.jks

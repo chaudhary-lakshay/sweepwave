@@ -37,3 +37,24 @@ dependencies {
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'
     androidTestImplementation 'androidx.test:runner:1.5.2'
 }
+
+// Optional experimental ECG JNI library: only when -PecgNativeLibs=<folder holding
+// arm64-v8a/libsweepwave_ecg.so> is given, and then only for the benchmark build type.
+// Without the property the app has no ecg-native dependency and keeps its default contents.
+if (project.hasProperty('ecgNativeLibs')) {
+    def ecgNativeLibsDir = file(project.property('ecgNativeLibs'))
+    def ecgSo = new File(ecgNativeLibsDir, 'arm64-v8a/libsweepwave_ecg.so')
+    if (!ecgSo.isFile()) {
+        throw new GradleException("ecgNativeLibs points to '$ecgNativeLibsDir' but $ecgSo is missing; run tools/Build-EcgNative.ps1 first")
+    }
+    dependencies {
+        implementation project(':ecg-native')
+    }
+    android {
+        sourceSets {
+            benchmark {
+                jniLibs.srcDir ecgNativeLibsDir
+            }
+        }
+    }
+}

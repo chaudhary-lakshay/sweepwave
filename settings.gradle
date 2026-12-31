@@ -9,4 +9,4 @@ pluginManagement {
 }
 dependencyResolutionManagement { repositories { google(); mavenCentral() } }
 rootProject.name = 'sweepwave-poc'
-include 'waveform-core', 'waveform-android', 'demo-app'
+include 'waveform-core', 'waveform-android', 'demo-app', 'ecg-native'
