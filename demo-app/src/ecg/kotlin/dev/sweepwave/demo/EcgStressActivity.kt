@@ -424,6 +424,9 @@ class EcgStressActivity : Activity() {
         val posted = JSONArray()
         for (v in ages.snapshot()) posted.put(v)
         report.put("posted_age_ns", posted)
+        val postedAt = JSONArray()
+        for (v in ages.postedAtSnapshot()) postedAt.put(if (v >= 0L) v - startElapsedNs else -1L)
+        report.put("posted_at_ns", postedAt)
         if (analysisOn) {
             val stepNs = JSONArray()
             for (v in windowStepNs) stepNs.put(v)
@@ -570,17 +573,23 @@ class EcgStressActivity : Activity() {
 
     /**
      * A private copy of the Trial.posted logic of StressActivity: one slot per
-     * 100 ms replay position, first value wins, -1 means not posted. The
-     * callback comes from the surface thread, so every access is synchronised.
+     * 100 ms replay position, first value wins, -1 means not posted. The age
+     * starts at frame publication, so the posted_at_ns figure is the one that
+     * shows late publication. The callback comes from the surface thread, so
+     * every access is synchronised.
      */
     private class Ages(private val recordEndNs: Long) {
         private val slots = LongArray(SECONDS * 10 + 1) { -1L }
+        private val postedAtSlots = LongArray(SECONDS * 10 + 1) { -1L }
 
         @Synchronized
         fun posted(time: Long, age: Long) {
             if (time !in 0..recordEndNs || time % 100_000_000L != 0L) return
             val index = (time / 100_000_000L).toInt()
-            if (slots[index] < 0L) slots[index] = age
+            if (slots[index] < 0L) {
+                slots[index] = age
+                postedAtSlots[index] = SystemClock.elapsedRealtimeNanos()
+            }
         }
 
         @Synchronized
@@ -591,6 +600,9 @@ class EcgStressActivity : Activity() {
 
         @Synchronized
         fun snapshot(): LongArray = slots.copyOf()
+
+        @Synchronized
+        fun postedAtSnapshot(): LongArray = postedAtSlots.copyOf()
     }
 
     companion object {
@@ -598,7 +610,7 @@ class EcgStressActivity : Activity() {
         private const val DISCLAIMER = "Experimental engineering run, not for diagnosis"
         private const val EXTRA_RUN = "run"
         private const val EXTRA_ANALYSIS = "analysis"
-        private const val REPORT_FORMAT = "sweepwave-ecg-stress-1"
+        private const val REPORT_FORMAT = "sweepwave-ecg-stress-2"
         private const val SECONDS = 60
         private const val TICK_MS = 250L
         private val RUN_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,40}")
