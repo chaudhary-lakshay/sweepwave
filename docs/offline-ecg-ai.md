@@ -10,7 +10,7 @@ Both artifacts were downloaded directly from this revision and verified against 
 | `rust/crates/openecg-core/weights/codec_v7_int8.oecq` | 1966373 | `731688d57333b845c1cc8d59b257c29895eb5ef65916feb6221f262048583db7` |
 | `openecg/models/codec_v7.pt` | 4926411 | `762de655366e6d5a58e03257a8874532b21734611a828e14581ae691a7d9366c` |
 
-The INT8 model is the primary candidate; the float checkpoint is for reference comparison only. No training is planned. Review upstream model/data terms and research-use limitations before distribution. The INT8 model has been run on the desktop only (milestone 1 below); the float checkpoint has not been run. Neither is clinically validated.
+The INT8 model is the primary candidate; the float checkpoint is for reference comparison only. No training is planned. Review upstream model/data terms and research-use limitations before distribution. The INT8 model has been run on the desktop (milestone 1 below) and on one Android device (milestone 4); the float checkpoint has not been run. Neither is clinically validated.
 
 ## Engineering milestones
 
@@ -40,7 +40,7 @@ uv pip install --require-hashes --only-binary :all: --python $py -r tools\ecg-ai
 & $py -B tools\ecg-ai\openecg_desktop.py --model "$env:USERPROFILE\Downloads\SweepWave-AI-Models\codec_v7_int8.oecq" --records "$work\records" --out "$work\result.json"
 ```
 
-The 28 tests do not need the model.
+The tests do not need the model (28 at this milestone, 51 since milestone 4).
 
 The runtime is the PyPI `openecg` 0.14.0 wheel. The INT8 model is compiled into its `_core` module, and the tool refuses to run unless the pinned file is found there byte for byte. It also refuses a wrong model hash, a wrong package version, a record that does not match `SHA256SUMS.txt`, or an unexpected header. A refusal exits with 1 and writes no result. One flipped byte in the model, `.dat`, `.atr` or `.hea` was refused in each case.
 
@@ -80,7 +80,7 @@ The reviewer also scored the records with separate code: its own decoder, FFT re
 
 ## Milestone 2: window preparation and quality gate (measured 2026-12-31)
 
-Experimental and opt-in. `EcgWindowPreparer.prepare(snapshot, startNs)` in `waveform-core`, package `dev.sweepwave.poc.analysis`, turns one 10 s window of retained raw samples into 5000 samples at 500 Hz, or returns a typed rejection. Nothing in the app calls it. It reads a detached `TraceSnapshot`, never changes the raw samples, and is not part of the rendering path. It never fills a gap: one missing, invalid or nonfinite sample rejects the whole window.
+Experimental and opt-in. `EcgWindowPreparer.prepare(snapshot, startNs)` in `waveform-core`, package `dev.sweepwave.poc.analysis`, turns one 10 s window of retained raw samples into 5000 samples at 500 Hz, or returns a typed rejection. Nothing in the app called it at this milestone; see milestone 4. It reads a detached `TraceSnapshot`, never changes the raw samples, and is not part of the rendering path. It never fills a gap: one missing, invalid or nonfinite sample rejects the whole window.
 
 ### Checks and thresholds
 
@@ -166,11 +166,11 @@ The folder needs `.dat`, `.hea` and `SHA256SUMS.txt`. TP, FN and FP came from lo
 - Four different recordings in total, all from MIT-BIH, one lead. Record 118 and the others are not held out from the model's training.
 - Rates other than 360 Hz were tested with synthetic signals only.
 - Only samples inside the window are used, so about 65 ms at each end (130 ms at 250 Hz) is less accurate. This lies outside the central 6 s.
-- No Android or device measurement was made.
+- No Android or device measurement was made at this milestone.
 
 ## Milestone 3: continuous windows (measured 2026-12-31)
 
-Experimental and opt-in. `EcgWindowMonitor` in the same package walks one ECG channel of a running session in 10 s windows that start every 6 s. The caller runs `poll()` between engine ticks and gives detection times back through `submit(ticket, times)`. It contains no model and no detector, and nothing in the app calls it: `ReplaySession` keeps its engine private. It only reads detached snapshots, never the raw samples in place.
+Experimental and opt-in. `EcgWindowMonitor` in the same package walks one ECG channel of a running session in 10 s windows that start every 6 s. The caller runs `poll()` between engine ticks and gives detection times back through `submit(ticket, times)`. It contains no model and no detector. At this milestone nothing in the app called it; milestone 4 connects it to `ReplaySession`. It only reads detached snapshots, never the raw samples in place.
 
 ### Behaviour
 
@@ -214,7 +214,7 @@ Retained raw samples and engine counts were identical with and without the monit
 
 ### Limits
 
-- The bench submits empty lists. It checks windows and ownership, not detections. The model has not been run through the monitor.
+- The bench submits empty lists. It checks windows and ownership, not detections. The model was first run through the monitor in milestone 4, on synthetic ECG only.
 - An accepted window is still not a clean window. The electrode motion result of milestone 2 applies unchanged.
 - The first 2 s of a record and the tail after the last owned span belong to no window.
 - Two windows can place one beat on opposite sides of a boundary, so a beat there can be counted twice or lost. There is no merge rule.
@@ -222,8 +222,126 @@ Retained raw samples and engine counts were identical with and without the monit
 - Lateness is measured in signal time. While the engine is paused or after the record has ended, an unanswered ticket never expires.
 - Tickets dropped by a stop, error or restart give no event. A caller must count every unanswered `Ready` window as not observed.
 - The error state was tested with a simulated engine status, because the replay engine could not be brought into it from a test.
-- The monitor must run on the engine's thread. Its cost was not measured, and no Android or device test was made.
+- The monitor must run on the engine's thread. Its cost on a device is measured in milestone 4.
+
+## Milestone 4: Rust/JNI on Android arm64 (measured 2026-12-31)
+
+Experimental, optional and research only. **Two results are negative: device output does not match the desktop within the limit fixed beforehand, and analysis visibly delays the plotter after the first two windows.** Do not build overlays on this yet.
+
+### What was added
+
+- `native/ecg-codec`: a Rust JNI library around upstream `openecg-core` at the pinned revision, with the pinned INT8 model compiled in. The build script refuses any other model file and checks that the `.so` holds the model exactly once.
+- `ecg-native`: the Kotlin wrapper. It checks the model's SHA-256 before first use and accepts exactly 5000 finite samples. Every other outcome is a typed failure. Output is typed: 5000 rows with 4 frame, 6 beat and 6 rhythm logits.
+- `EcgAnalysis` in `waveform-core`: connects the milestone 3 monitor to `ReplaySession` through a constructor parameter that is null by default. Inference runs on its own low-priority thread. Window preparation runs on the session's owner thread.
+- `demo-app/src/ecg`: a self-test and a stress activity, compiled only into the benchmark build and only with `-PecgNativeLibs`. They show engineering counters, no beat times, classes, markers or alarms.
+
+Analysis is connected only in the stress activity, on synthetic ECG. `MainActivity` does not offer it. The renderer was not changed. Default debug and benchmark APKs contain no native ECG library, no model and none of these activities. The default app was not compared on the device with the version before milestone 4.
+
+### Desktop/device parity: FAILED
+
+The criterion was fixed before the device run and was not changed: logit difference at most 0.01, class flips only where the desktop's top-two margin is at most 0.02, the same number of QRS runs per window, and centres within 1 sample. Input: 150 accepted windows, 50 each from records 100, 101 and 103, with the same SHA-256 on both sides. Desktop reference: the `openecg` 0.14.0 wheel.
+
+| Output | Largest difference | Class flips (of 750000 samples) | Flips not allowed |
+| --- | ---: | ---: | ---: |
+| Frame | 0.1917 | 295 | 78 |
+| Beat | 0.1678 | 50 | 9 |
+| Rhythm | 0.1287 | 0 | 0 |
+
+- Only 10% of the windows stay within 0.01.
+- The number of QRS runs differs in 4 of 150 windows (1702 desktop runs in total). Two centres moved by more than 1 sample, at most 5 samples (10 ms).
+- **The accuracy tables of milestones 1 and 2 come from the desktop. They were not scored again on device output and do not carry over to the device.**
+- Cause, for 149 of 150 windows: the desktop uses AVX2/FMA kernels and arm64 uses the portable ones. With AVX2/FMA switched off in a scratch copy of the upstream crate, the desktop gave bit-equal output to the device. **Window 34 still differed by up to 0.2, unexplained.** The scratch patch is not in the repository, so this check cannot be reproduced from it.
+
+These checks passed on the device: a repeated call and four parallel threads gave bit-equal output, wrong length and nonfinite input gave typed errors, and a missing library gave a typed "unavailable".
+
+### Size, latency and memory
+
+MGQ300, Android 14 (API 34).
+
+| Measure | Value |
+| --- | ---: |
+| `libsweepwave_ecg.so`, stripped, model included | 2378720 bytes |
+| Benchmark APK, default | 6641376 bytes |
+| Benchmark APK with the ECG property | 9050039 bytes (+2408663) |
+| Load library and check model | 14.9 ms |
+| First inference | 1044.1 ms |
+| Inference per 10 s window, 150 windows | median 909.0, p95 932.2, max 959.7 ms |
+| Inference during the stress runs, 27 windows | 910.5 to 1015.5 ms |
+| Self-test PSS: before load, after load, after first call, after 150 windows | 11.6, 30.0, 47.7, 66.0 MB |
+
+One window every 6 s therefore takes about 15% of one core. The self-test PSS includes the test's own buffers.
+
+### Effect on the plotter
+
+Synthetic ECG, 12 channels at 1000 Hz, Hairline, 60 s, same APK, six runs alternating analysis off and on. Every run had 720012 of 720012 samples valid. Each run with analysis had 9 of 9 windows accepted.
+
+Lateness is the time an update was published against its 100 ms schedule, relative to the median of the same run. Percentiles are nearest rank over 601 updates.
+
+| Per run | Analysis off | Analysis on |
+| --- | ---: | ---: |
+| Lateness p95, ms | 11.4, 27.1, 34.1 | 20.0, 36.2, 17.6 |
+| Lateness p99, ms | 40.8, 50.3, 50.4 | 42.0, 52.5, 36.7 |
+| **Lateness max, ms** | **48.8, 54.0, 52.5** | **140.7, 106.7, 95.7** |
+| Longest time between posted updates, ms | 167.6, 165.0, 168.3 | 218.7, 214.6, 211.5 |
+| **Updates never posted** | **0, 0, 0** | **0, 0, 1** |
+| Process CPU, % of one core | 53.0, 53.5, 54.9 | 66.2, 67.6, 65.6 |
+| PSS after the run, MB | 66.4, 67.1, 67.5 | 73.9, 72.8, 74.7 |
+| Peak resident memory (VmHWM), MB | 185.9, 192.0, 191.5 | 202.1, 202.0, 203.1 |
+
+- The delay follows windows 0 and 1. Of the six updates due right after them in the three runs, five were 88.3 to 140.7 ms late and one was never posted. p95 and p99 do not show this.
+- Preparing a window on the owner thread took 149.2 to 175.1 ms for windows 0 and 1, and 62.2 to 91.7 ms for the other seven. Why the first two cost more was not established. The delays fit this cost, and the skipped update probably has the same cause.
+- Timing recovers within about two updates and the delay does not build up. Later windows stay inside or near the range without analysis.
+- **Before any overlay, window preparation should move off the owner thread and these runs should be repeated.**
+
+"Posted" means the canvas was handed to the system, not that it was seen on the display. There is no clean memory figure taken during inference in the stress runs, because the one run sampled that way was disturbed by the sampling.
+
+### Reproduce
+
+Needs Rust 1.86.0 (`x86_64-pc-windows-gnu` host, `aarch64-linux-android` target) in `.rust-toolchain-local` and NDK 27.0.12077973. The script installs nothing. The `.so`, the model and the toolchain are not in Git.
+
+```powershell
+$model = "$env:USERPROFILE\Downloads\SweepWave-AI-Models\codec_v7_int8.oecq"
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build-EcgNative.ps1 -Model $model -Test
+.\gradlew.bat --offline :ecg-native:test --rerun "-PecgHostLib=$PWD\native\out\host\sweepwave_ecg.dll"
+.\gradlew.bat --offline :waveform-core:test --rerun
+.\gradlew.bat --offline assembleBenchmark "-PecgNativeLibs=$PWD\native\out\jniLibs"
+```
+
+Install the APK with `adb -s <serial> install -r`. The activities need the `DUMP` permission, so only the adb shell or system apps can start them:
+
+```powershell
+$app = 'dev.sweepwave.demo.benchmark'
+adb -s <serial> shell am start -n $app/dev.sweepwave.demo.EcgSelfTestActivity --es run <id>
+adb -s <serial> shell am start -n $app/dev.sweepwave.demo.EcgStressActivity --es run <id> --ez analysis true
+```
+
+The self-test reads `windows.f64le` from the app's external files folder `ecg` and writes `report.json` and `logits.f32le` there. The stress run writes `stress-<id>.json`. Build the input from the milestone 2 dump and compare with (`$py` and `$model` as above):
+
+```powershell
+& $py -B tools\ecg-ai\device_parity.py pack --out windows.f64le --per-record 50 100.f64 101.f64 103.f64
+& $py -B tools\ecg-ai\device_parity.py compare --model $model --windows windows.f64le --report report.json --logits logits.f32le --out result.json
+```
+
+`compare` exits with 1 when parity fails, which is the expected result today. The lateness figures come from a local reviewer script over the raw times in the stress reports.
+
+### Limits
+
+- **Noise gate, unresolved:** it still accepts electrode motion noise (milestone 2). An accepted window is not a clean window.
+- **Boundary beats, unresolved:** there is no merge rule, so a beat at an ownership boundary can be counted twice or lost (milestone 3).
+- **Training overlap, unresolved:** records 100, 101 and 103 cannot be treated as held out (milestone 1).
+- **Licence:** research and education only. One training teacher (CARMEN) is under a noncommercial licence. Do not distribute an APK that contains the model.
+- One device, three runs per mode, synthetic signal for the stress runs. No battery, heat or long-run test. No clinical validation.
 
 ## Current state
 
-Milestones 1 (desktop inference), 2 (window preparation and quality gate) and 3 (continuous windows) are measured on public records and synthetic input. The gate does not reliably reject electrode motion noise. The model and the window monitor have not been connected to each other or to the app. The JNI module, overlays and device tests have not been started. The Android app and the plotter are unchanged.
+Milestones 1 (desktop inference), 2 (window preparation and quality gate), 3 (continuous windows) and 4 (Rust/JNI on Android) are measured on public records and synthetic input. The model runs on the device and is connected to the window monitor, only in an opt-in benchmark activity.
+
+Open before milestone 5 (markers):
+
+- Device output does not match the desktop within the fixed limit, and its accuracy has not been scored.
+- Window preparation delays the plotter after the first two windows.
+- The gate does not reliably reject electrode motion noise.
+- There is no rule for beats at window boundaries.
+- Training overlap is not excluded.
+
+Overlays and markers have not been started. Default builds contain no model and no native ECG library.
