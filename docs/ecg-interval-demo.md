@@ -1,6 +1,6 @@
 # Experimental ECG interval measurement demo: design and frozen protocol
 
-Status: rules and scoring done (results below), screen and device check not done yet. The protocol was frozen before any interval was computed. Rules, matching, metrics and limits below are not changed after an interval result is seen. One marked section, "Clarifications added after the freeze", was added later, also before any interval was computed.
+Status: rules, scoring, screen and device check done (results below). The protocol was frozen before any interval was computed. Rules, matching, metrics and limits below are not changed after an interval result is seen. One marked section, "Clarifications added after the freeze", was added later, also before any interval was computed.
 
 What was already known when this was written: the boundary scores on LUDB (docs/ecg-annotation-demo.md) and the pictures of both demo strips. So the rules are fixed before the interval scores, but not blind to the model. One case was known: on strip B the model draws a 2 ms P region beside a real P.
 
@@ -165,6 +165,28 @@ Only 24AC00052B6A and dev.sweepwave.demo.benchmark; if it is not attached, this 
 
 - **Interaction check.** The app sends touch events to its own window: a tap on a P, a QRS and a T region, on an empty place and in a rejected span, both directions of the switch, and Restart. It starts only with its own intent extra, writes the text shown after each step into its report, and is reported apart from real touches. This tests the real touch path of the view, but it is scripted; it is not a person using the demo, and is reported as such.
 - **Performance.** Four runs of strip A as before: off, on, on, off. In the on runs a beat is selected by the app in every window that has one. Limits D1 to D4 of the annotation demo apply unchanged.
+
+## Device results (24AC00052B6A, 2027-01-01, build b1d29ba)
+
+Package dev.sweepwave.demo.benchmark only, battery 58%, 28.6 to 28.8 C. Five runs of strip A and one of strip B, all with status OK and no real touch. An earlier trial on strip B with the first version of the screen failed the Restart step: the view became 30 px higher because the seek bar was hidden during a run. Reading the code showed a second jump, a status line that the next switch change removed. Both spaces are now always reserved; the runs below are from the corrected build.
+
+| Check | Result | |
+|---|---|---|
+| I3 | device intervals file = Python from the device's region file: 0 differences, 204 rows of strip A (three runs, files identical) and 24 rows of strip B | pass |
+| D1 | 6 windows ANALYSED, 3 REJECTED (4 and 5 MISSING_SAMPLE, 7 FLAT) in both on runs, as before | pass |
+| D2 | P95 draw time 3.0 ms with a selected beat (7084 frames, both on runs) | pass |
+| D3 | long frame intervals: on 86 of 7084 (1.2%), off 94 of 7070 (1.3%), 0.1 points fewer | pass |
+| D4 | codec opens: 0 in both off runs, 1 in each on run | pass |
+| Interaction, strip A | 8 of 8 steps: P, QRS, T, empty place, rejected span, switch off, switch on, Restart | pass |
+| Interaction, strip B | 7 of 7 steps; it has no rejected span, so that step was skipped | pass |
+
+In each step the text and the number of lines were as expected, and the view height (1122 px) and the value range did not change. The touches were sent by the app itself. **Nobody has used this screen by hand in this check.**
+
+Trace geometry: in the pictures of strip A with a selected beat and with annotations off, the trace has the same pixels in every column without a region colour. In coloured columns 96 of about 13,400 dark pixels cross the darkness limit of the comparison, because their soft edge lies on a coloured background; none moved.
+
+Measured values on the device: strip A, 51 beats: PR 43, QRS 48, QT 44, centre to centre 41. Strip B, 6 beats: 4, 6, 5, 4.
+
+Device against desktop: strip B is identical. On strip A 7 of 176 values differ, by 2 ms (centre to centre by 1 ms), in four beats; no value became unavailable or the other way round. The cause is the known parity difference of the region ends. The LUDB scores above are from the desktop and were not repeated on the device.
 
 ## Known limits before any result
 
