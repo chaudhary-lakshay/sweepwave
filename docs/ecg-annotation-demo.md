@@ -151,3 +151,20 @@ How to read this:
 - Inference took 0.95 to 1.02 s per window.
 - Regions: both strip A runs gave the same 152 regions. Against the desktop, 145 are equal and 7 differ by 2 ms at one end. Strip B: all 20 are equal.
 - Two short trial runs of strip B came before the batch. They showed unreadable colours and a draw time counter that never counted; both were fixed in 727663d.
+
+## Results: device, second batch
+
+2027-01-01, same device, code 29f3100, battery 53 to 54%, 29.6 to 30.2 C. Same order: off, on, on, off. The view was changed after the first batch was seen: each sweep cycle of the trace is now drawn once into a bitmap and reused. The limits did not change and the first batch stays valid for 727663d.
+
+| Limit | Result | |
+|---|---|---|
+| D1 | same window results as in the first batch, in both runs | pass |
+| D2 | P95 draw time 3.0 ms with annotations on (both runs) | pass |
+| D3 | long frame intervals: on 79 of 7092 (1.1%), off 86 of 7075 (1.2%), 0.1 points fewer | pass |
+| D4 | codec opens: 0 in both off runs, 1 in each on run | pass |
+
+- Most long frames (28 to 32 per run) are in the first two seconds after the start. Each new sweep cycle adds about one, when its bitmap is made. The longest single draw was 75 to 99 ms.
+- The regions are the same files as in the first batch, for both strips.
+- Inference took 0.93 to 1.00 s per window.
+- One strip B trial came before this batch: 5.1% long frames, against 18.2% in the first batch.
+- **Known fault in both batches:** the two lines of warning text disappear when annotations are off. The view then gets taller and the trace is drawn at a slightly larger height. The protocol says that the switch leaves the trace as it was, so this is not met yet. The off runs therefore drew a slightly larger view than the on runs.
