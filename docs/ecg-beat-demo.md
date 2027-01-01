@@ -1,6 +1,6 @@
 # Experimental beat rate, interval series and VPC-like candidates: design and frozen protocol
 
-Status: frozen before any code of this milestone and before any beat class output was read or scored.
+Status: the protocol was frozen (f6a3485) before any code of this milestone and before any beat class output was read or scored. Results were added later in their own sections: part 1 limit B3 failed, part 2 limits V2 and V4 failed, and candidate highlighting is disabled.
 
 Research demo only. Not for diagnosis. Prerecorded public ECG, one pinned model (codec_v7_int8, docs/offline-ecg-ai.md). No live input, patient data, alarm, normal range, rhythm label or PAC claim. It is part of the opt-in annotation demo; default APKs do not contain it.
 
@@ -197,3 +197,76 @@ Device: only 24AC00052B6A and dev.sweepwave.demo.benchmark, battery at least 20%
 - The validity rules can drop short coupled intervals, so the timing change may be too low in records with early beats.
 - One lead, one database from the 1970s, 360 Hz, adults. One annotated source, no second check by us.
 - Research-only model and licences; APKs with the model or records are not distributed.
+
+# Results of part 2 (added after the run; nothing above was changed)
+
+**Candidate highlighting stays disabled. V2 and V4 failed.** The annotation demo does not read the beat output (only the device parity self-test does), and strip C (record 200) is not built into the demo.
+
+Code 0caa75f, one scoring run, after U1.
+
+| Check | Result | |
+|---|---|---|
+| U1 | VPC F1 0.947 (precision 0.949, recall 0.946) at annotated beats, upstream 0.948 | pass: the decoding is right |
+| V1 | precision 0.959 (463 of 483), limit 0.90 | pass |
+| V2 | recall 0.355 (463 of 1305), limit 0.80 | **fail** |
+| V3 | lower end of the precision interval 0.883, limit 0.75 | pass |
+| V4 | records 200, 210 and 214 have a recall below 0.50 (0.18, 0.39, 0.32) | **fail** |
+| V5 | 2.9 false candidates per hour (8 in 2.8 h, all in record 222), limit 5 | pass |
+| V6 | 0 differences in 46,608 rows and 57 rows of the demo strips | pass |
+
+| | Primary (12) | Overlap (10) |
+|---|---|---|
+| Counted V beats (E alone) | 1305 (1) | 1081 (0) |
+| VPC precision, 95% interval | 0.959 (0.883 to 0.988) | 0.824 (0.569 to 0.987) |
+| VPC precision without fusion | 0.965 | 0.935 |
+| VPC recall, 95% interval | 0.355 (0.229 to 0.531) | 0.265 (0.140 to 0.650) |
+| Overall recall, refused windows too | 0.266 | 0.195 |
+| Recall among eligible | 0.821 (463 of 564) | 0.973 (286 of 294) |
+| V / N beats in analysed windows | 74.9% / 91.4% | 73.6% / 94.1% |
+| Sinus precision / recall | 0.995 / 0.918 | 0.984 / 0.884 |
+| Fusion precision / recall | 0.000 / 0.000 (10 beats) | 1.000 / 0.009 (324 beats) |
+| Unknown precision / recall | 0.000 / 0.000 (2 beats) | no beats |
+| Paced | no beats | no beats |
+
+Counted beats of the primary records by label group (rows) and model class or reason (columns):
+
+| Label | sinus | vpc | fusion | unknown | none | TIE | CUT | SPAN_EDGE | SPLIT_QRS | DISAGREED | NO_LENGTH | no region |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| V | 100 | 463 | 0 | 0 | 0 | 1 | 8 | 22 | 241 | 51 | 5 | 414 |
+| N | 22009 | 16 | 7 | 4 | 0 | 1 | 473 | 768 | 246 | 425 | 0 | 16 |
+| fusion | 6 | 3 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
+| unknown | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
+| no beat | 5 | 1 | 0 | 0 | 0 | 0 | 461 | 1 | 566 | 2 | 0 | 0 |
+
+Primary records:
+
+| Record | V | found | recall | wrong candidates |
+|---|---|---|---|---|
+| 105 | 36 | 28 | 0.78 | 2 |
+| 111 | 1 | 1 | 1.00 | 0 |
+| 113 | 0 | 0 | - | 0 |
+| 121 | 1 | 1 | 1.00 | 0 |
+| 200 | 463 | 84 | 0.18 | 3 |
+| 210 | 142 | 55 | 0.39 | 3 |
+| 212 | 0 | 0 | - | 0 |
+| 214 | 254 | 82 | 0.32 | 3 |
+| 219 | 62 | 33 | 0.53 | 1 |
+| 222 | 0 | 0 | - | 8 |
+| 228 | 343 | 178 | 0.52 | 0 |
+| 234 | 3 | 1 | 0.33 | 0 |
+
+Why the recall is low:
+
+- Of the 842 V beats not found in the primary records, 414 have no QRS region, 241 have a split one, 100 are called sinus, and 87 are cut, disagreed, at a span edge, one sample long or a tie.
+- Checked after the run: at all 414 beats without a region the wave output has no QRS sample within 60 ms, while the beat output says vpc at 406 of them. So this is not an error of the matching. The wave output of the model does not mark many wide ventricular beats as QRS, or marks only parts of them. Every part of this demo that starts from a QRS region loses them.
+- The beat output alone is good (U1). Reading it without a QRS region would be another rule. It was not evaluated here, because U1 uses the annotated beat positions and so says nothing about false candidates between beats. It would need its own protocol, and these records have now been seen.
+- The same gap may explain part of the rate errors of part 1: a missed or split ventricular beat can make the intervals around it unavailable. This was not measured.
+- In the overlap set most wrong candidates are fusion beats (41 of 61, 39 of them in record 213). The model almost never says fusion.
+- In record 222, without a V label, 8 beats labelled N are called vpc; in record 232 there are 9 and in record 202 11.
+- The gate refuses more V than N beats.
+
+Noise (em, 12 dB, 12 primary records, 15 minutes each, other time range than above, so not directly comparable): 605 counted V beats, precision 0.898 (0.774 to 0.942), recall 0.407. 72.3% of the V and 76.5% of the N beats were in analysed windows.
+
+Not done, because highlighting is disabled: the marker on the screen, strip C, its touch and device checks, and the device cost. The model computes the beat output already; the demo ignores it.
+
+A VPC-like candidate in these tables is model output that was compared with a label of a public record. It is not a confirmed PVC, and nothing here says anything about PACs.
