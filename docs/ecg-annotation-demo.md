@@ -133,3 +133,21 @@ How to read this:
 - P has the most false boundaries: 23 onsets and 21 offsets, about 9% of the P boundaries drawn.
 - It is higher than the R1 value for several possible reasons: one lead, pooled counts, no empty windows counted as 0, and only the middle of accepted windows. The two numbers must not be compared.
 - It covers 10 s resting records at 500 Hz. It says nothing about strip A (MIT-BIH 105), where the regions stay unvalidated.
+
+## Results: device, first batch
+
+2027-01-01, Mason 24AC00052B6A (Android 14, 60 Hz), code 727663d, battery 53%, 29.2 to 29.5 C, no touch during the runs. Order: off, on, on, off.
+
+| Limit | Result | |
+|---|---|---|
+| D1 | 6 windows ANALYSED, 3 REJECTED (4 and 5 MISSING_SAMPLE, 7 FLAT) in both runs; none LATE, FAILED or PENDING | pass |
+| D2 | P95 draw time 1.8 ms with annotations on (5850 frames, both runs) | pass |
+| D3 | long frame intervals: on 1328 of 5850 (22.7%), off 1159 of 6024 (19.2%), 3.5 points more | **fail** (limit 1 point) |
+| D4 | codec opens: 0 in both off runs, 1 in each on run | pass |
+
+- The second run was first sent to the activity that was still open and did not start. It was started again in a fresh process, like the two after it. No started run was left out.
+- Draw time is the time of `onDraw` on the UI thread. It does not contain GPU or render thread time.
+- About one frame interval in five is long even with everything off. This demo does not draw smoothly at 60 Hz. Few are long from about second 2 to 10, and about 11 per second after that, when two sweep cycles are drawn. The cause is not proven.
+- Inference took 0.95 to 1.02 s per window.
+- Regions: both strip A runs gave the same 152 regions. Against the desktop, 145 are equal and 7 differ by 2 ms at one end. Strip B: all 20 are equal.
+- Two short trial runs of strip B came before the batch. They showed unreadable colours and a draw time counter that never counted; both were fixed in 727663d.
