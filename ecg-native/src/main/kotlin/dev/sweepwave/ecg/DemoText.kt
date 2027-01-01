@@ -39,6 +39,73 @@ fun regionText(r: WaveRegion): String {
     return "${r.wave.name} region, model output, unvalidated\n$onset, $offset\n$check"
 }
 
+/** The "when" text of one unavailable reason. NOT_ANALYSED carries its coverage. */
+fun reasonText(value: IntervalValue.Unavailable): String = when (value.reason) {
+    NoValue.STALE_RUN -> "earlier run"
+    NoValue.NOT_ANALYSED -> "not analysed " +
+        requireNotNull(value.coverage) { "NOT_ANALYSED without a coverage" }.name
+    NoValue.OVERLAP -> "regions overlap"
+    NoValue.SPLIT_QRS -> "QRS may be split"
+    NoValue.AMBIGUOUS -> "ambiguous waves"
+    NoValue.CUT -> "cut at window edge"
+    NoValue.SPAN_EDGE -> "near window edge"
+    NoValue.MISSING_P -> "no P found"
+    NoValue.MISSING_T -> "no T found"
+    NoValue.DISAGREED -> "neighbour disagrees"
+    NoValue.NO_LENGTH -> "one-sample wave"
+}
+
+/** Whole milliseconds, rounded half up; refuses negative times. */
+fun msText(ns: Long): String {
+    require(ns >= 0) { "negative ns $ns" }
+    return "${Math.floorDiv(ns + 500_000L, 1_000_000L)} ms"
+}
+
+/** Name of one interval type on screen. */
+fun intervalName(interval: Interval): String = when (interval) {
+    Interval.PR -> "PR"
+    Interval.QRS -> "QRS duration"
+    Interval.QT -> "QT"
+    Interval.CENTRE -> "QRS centre to centre"
+}
+
+/** Four lines, in the order PR, QRS, QT, CENTRE: name, model side, reference side. */
+fun beatText(state: AnnotationState, beat: BeatRef, reference: List<ReferenceWave>): String {
+    fun line(interval: Interval): String {
+        val model = when (val value = state.measureBeat(beat, interval)) {
+            is IntervalValue.Measured -> msText(value.ns)
+            is IntervalValue.Unavailable -> "unavailable, " + reasonText(value)
+        }
+        val ref = when (val ref = state.referenceFor(beat, interval, reference)) {
+            is ReferenceValue.Given -> when (val value = ref.value) {
+                is IntervalValue.Measured -> "reference (LUDB): " + msText(value.ns)
+                is IntervalValue.Unavailable -> "reference (LUDB): none, " + value.reason.name
+            }
+            ReferenceValue.NoReference -> "no reference"
+            ReferenceValue.Unmatched -> "reference (LUDB): none, no match"
+        }
+        return intervalName(interval) + ": " + model + " | " + ref
+    }
+    return Interval.entries.joinToString("\n", transform = ::line)
+}
+
+/** Text of a tapped region that has no QRS beat in its window. */
+fun noBeatText(region: WaveRegion): String =
+    "no QRS for this ${region.wave.name} in its window, nothing measured"
+
+/** Text of a tap on nothing: why no interval is measured at [timeNs]. */
+fun emptyTapText(state: AnnotationState, timeNs: Long?): String {
+    if (timeNs == null) return "no region"
+    // Coverage covers [firstNs, endNs) without gap, so a time outside it has no span.
+    val span = state.coverage.firstOrNull { timeNs in it.fromNs until it.toNs } ?: return "no region"
+    return if (span.state == Coverage.ANALYSED) "no region here"
+    else "nothing measured here: " + coverageText(span)
+}
+
+/** The intervals CSV: the header, then the rows of [intervalRows]. */
+fun intervalsCsv(id: String, state: AnnotationState, reference: List<ReferenceWave>): String =
+    INTERVALS_HEADER + "\n" + intervalRows(id, state, reference)
+
 /** Header of the regions CSV, as [dev.sweepwave.ecg] bench output writes it. */
 const val REGIONS_HEADER = "id,window,wave,onset_ns,offset_ns,cut_start,cut_end,check"
 
