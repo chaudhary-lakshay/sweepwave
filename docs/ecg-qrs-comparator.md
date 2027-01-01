@@ -201,14 +201,28 @@ Motion noise (em), primary records, accepted windows, 15 minutes per record, ano
 
 LUDB: 37 of 41 records analysed. All 239 events lie between the annotated onset and offset. The model has the same counts there, and a smaller time error (95% within 18.0 ms).
 
+## Answer to the audit
+
+On the development records (not held out) the chosen detector finds 948 of the 951 V beats without a model event, and 411 of the 414 in the 12 primary records of docs/ecg-beat-demo.md; in records 200, 221 and 233 all 820. The held-out counterpart is 529 of 533.
+
+## Signal quality and gaps
+
+| Held-out windows | All | Accepted | MOTION | BASELINE_UNSTABLE | CLIPPED | RANGE_TOO_LARGE |
+|---|---|---|---|---|---|---|
+| Unmixed | 4200 | 4031 | 140 | 24 | 5 | 0 |
+| em 12 dB | 2086 | 1535 | 539 | 12 | 0 | 0 |
+| em 6 dB | 2086 | 565 | 1400 | 118 | 0 | 3 |
+
+No held-out window has a gap. So the demo strips, which have one, were run as a check without a score: the two MISSING_SAMPLE windows and the FLAT window of strip A have no events, the 7 accepted windows have 10 to 14 each.
+
 ## Weak points
 
-- **The event time of V beats is loose.** 95% of the V errors are within 76 ms in the primary and 94 ms in the secondary records. In the secondary records the median is +86 ms: in records 208 and 119 (median +87 and +72 ms) the detector seems to mark another deflection of the same beat than the annotators do. Q6 did not show this, because 92% of the beats are N. With a 50 ms limit the detector is worse than the merged model events in the secondary records. So an interval to or from a V beat would be wrong by this much. The events are good for "a QRS is here", not for timing of V beats.
+- **The event time is not a peak time, for any beat.** V beats are the worst: 95% of their errors are within 76 ms in the primary and 94 ms in the secondary records (largest 120 and 113 ms). In records 208 and 119 the median for V beats is +87 and +72 ms: the detector seems to mark another deflection of the same beat than the annotators do. N beats can be off too: in record 109 95% are within 49 ms (model 7 ms), largest 59 ms. On LUDB, which marks the peak, 95% are within 34 ms (model 18 ms), the largest error is 92 ms, and 5 of 239 events are more than 50 ms off. Q6 did not show this, because it is pooled and most N beats are within 2 ms. With a 50 ms limit the PPV is below that of the merged model events in both MIT-BIH sets. So the events are good for "a QRS is here", not for intervals or exact timing.
 - **Motion noise gives more false events than the model has.** At 12 dB 190 against 101 per hour, and a PPV below 0.90 in records 101 (0.835, model 0.894) and 114 (0.892, model 0.869) and just above it in 119 and 220 (model 0.98 and 0.97). At 6 dB the pooled PPV is 0.898. Q8 is pooled and has no comparison with the model, so it did not show this. The failed motion gate lets these windows through.
 - **Refused windows stay empty.** 17% of the V beats of the primary records are in windows without any output or are missed; 5% of all beats.
 - The held-out records are not fully blind (section Data): known to us from model scores, and detectors of this kind were developed on this database by others. LUDB is clean but small, and has no labelled V beats in this count.
 - One lead, adults, two databases. Runtime is Python on a desktop; nothing was measured on the tablet and no Android code exists.
-- The reviewer's program repeats the counts, not the time errors or the bootstrap.
+- The reviewer's program repeats the counts, not the time errors or the bootstrap. It is not in the repository.
 
 ## What happened during the run
 
