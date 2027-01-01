@@ -1,0 +1,107 @@
+# Experimental ECG interval measurement demo: design and frozen protocol
+
+Status: design. No interval has been computed on any record yet. Rules, matching, metrics and limits below are not changed after an interval result is seen.
+
+What was already known when this was written: the boundary scores on LUDB (docs/ecg-annotation-demo.md) and the pictures of both demo strips. So the rules are fixed before the interval scores, but not blind to the model. One case was known: on strip B the model draws a 2 ms P region beside a real P.
+
+Research demo only. Not for diagnosis. It measures time between region ends that one pinned model (codec_v7_int8) drew on prerecorded public ECG. There is no QTc, no normal range, no threshold on any interval, no alarm, no rhythm or beat class and no live input. It is part of the opt-in annotation demo; default APKs do not contain it.
+
+## What is measured
+
+All times are integer nanoseconds on the original record timeline. Onset is the time of the first sample of a region, offset the time of its last one (region rule 4 of the annotation demo). The model grid is 2 ms, so the values are multiples of 2 ms, centre to centre multiples of 1 ms.
+
+| Name on screen | Definition |
+|---|---|
+| PR | QRS onset minus P onset |
+| QRS | QRS offset minus QRS onset |
+| QT | T offset minus QRS onset |
+| QRS centre to centre | middle of the next QRS region minus middle of this one |
+
+The last one is **never called R-R**. This demo has no verified R peak: the middle of a QRS region is not an R peak. LUDB has a peak mark per QRS, but the model gives none here, so the reference value is also taken from QRS middles. Both sides then measure the same thing.
+
+## When a value is given
+
+A beat is one QRS region. Waves are the regions of one window, in time order. A value needs complete, unambiguous regions; otherwise it is *unavailable* with one reason. There is no default, no estimate and no last known value.
+
+1. **One window.** All regions of a value come from the owned span of one analysed window, and one ANALYSED coverage span contains the whole interval. Values never cross a window seam, because event stitching failed its acceptance test. This costs values near every seam; the loss is counted.
+2. **Complete.** Every region that the value uses must have both ends: not cut at the start or the end. It must have a length above zero.
+3. **Not disagreed.** A region with the status DISAGREED is not used. "Not cross-checked" is allowed and shown.
+4. **Wave order.** Between two neighbouring QRS regions of a window, the only clear sequences are T; P; and T then P. Two QRS regions with nothing between them (a possible split QRS), more than one P, more than one T, or a P before a T are ambiguous. Overlapping regions are ambiguous too.
+5. **PR** uses the P between the previous QRS region (or the start of the span) and this QRS.
+6. **QT** uses the T between this QRS and the next QRS region (or the end of the span).
+7. **Seen on both sides.** Every region that is used (P, QRS, T, and the next QRS) must have another region before it and after it in the same span. That neighbour may be cut. Otherwise a part of the same wave could lie outside the span unseen.
+8. **Centre to centre** needs the next QRS in the same window, both complete, and a clear sequence between them. An unclear sequence can hide a missed beat. The value belongs to the earlier beat.
+9. An ambiguous gap between two QRS regions makes PR of the later beat, QT of the earlier beat and centre to centre of the pair unavailable. Two QRS regions with nothing between them are both SPLIT_QRS: every value that would use either of them is unavailable, also on their outer sides, because an onset, offset or middle of a fragment is not that of the beat.
+
+Reasons, checked in this order; the first that applies is given:
+
+| Reason | Meaning |
+|---|---|
+| STALE_RUN | the selected beat belongs to an earlier run |
+| NOT_ANALYSED | the place is not covered, pending, rejected, failed or late; the coverage state is shown with it |
+| OVERLAP | regions of the window overlap in time in the gap or beat that is used |
+| SPLIT_QRS | two QRS regions with nothing between them |
+| AMBIGUOUS | more than one P or T, or a P before a T, in the gap that is used |
+| CUT | a region that is used is cut by the edge of the owned span |
+| SPAN_EDGE | the wave or the next QRS is not found before the edge of the span, or a region that is used has no neighbour on one side |
+| MISSING_P, MISSING_T | a region lies on that side of the QRS in the span, but there is no P or T in the gap |
+| DISAGREED | a region that is used is disagreed by the neighbouring window |
+| NO_LENGTH | a region that is used has only one sample |
+
+SPAN_EDGE comes before MISSING: when nothing at all lies on that side of the QRS in the span, the wave can be outside it.
+
+There is no check of the value itself. A wrong region gives a wrong value, and no limit hides that.
+
+## Reference values
+
+They come only from the annotators' marks of LUDB, and only for LUDB (strip B and the scoring). They go through the same rules 2 and 4 to 9 with the whole annotated range as one span. Onset and offset are paired per peak mark: the bracket directly before the peak and the one directly after it. Separate sorted lists are not zipped, because one missing bracket would shift all later waves. A wave with only one of its two marks counts as cut; the missing end is set to the peak. On screen they are in their own column, named "reference (LUDB)". Model values never use them. Strip A has beat marks only, no wave ends, so it shows "no reference".
+
+A model beat and a reference beat are the same beat when their QRS regions overlap in time and neither overlaps another one. There is no tolerance. Otherwise the beat is unmatched and no reference value is shown beside it. Only the QRS is matched. If the model used a P or T that does not overlap the P or T of the reference, the value keeps its error in the results, and such cases are also counted. The same holds for centre to centre when the next QRS of the model is not matched to the next QRS of the reference. Leaving them out would hide the largest errors.
+
+## Scoring on LUDB
+
+The same 41 records, lead II, one window each, the same model classes as in the boundary scoring (Temp/ludb-run1). No new inference.
+
+- **Reference set** of an interval type: reference beats whose QRS lies wholly in [2 s, 8 s) and whose reference value is available.
+- **Measured**: the beat is matched and the model value is available. **Yield** = measured / reference set. It is given for the accepted records and for all 41 records, where the beats of refused records count as not measured. Yield is always printed beside the errors. A part of the SPAN_EDGE loss comes from the setup: each record has only one span of 6 s.
+- Beats of the reference set that are not measured are counted by reason: refused record, unmatched, or the reason of the table above.
+- Model values that are available without a reference value are counted by cause (unmatched beat, or reference unavailable). They have no error and are never dropped silently.
+- **Error** = model minus reference, for measured beats. Per type: count, mean and standard deviation, median, 5th and 95th percentile of the signed error, median and 95th percentile and largest absolute error. No outlier is removed.
+- 95% bootstrap interval of the mean signed error and of the median absolute error over records (1000 resamples, seed 17).
+- There is no pass limit for these numbers. Nobody has approved one. They describe this model on this split and are not clinical accuracy.
+
+**Limits that must hold:**
+
+- **I1:** an independent Python implementation of the rules, written in a separate worker run from this document without sight of the Kotlin code, gives the same values and reasons as the Kotlin code: 0 differences on all 41 LUDB records and both strips.
+- **I2:** every value given equals the difference of two ends in the region file, checked in Python: 0 differences.
+- **I3:** values computed in Python from the device's own region file equal the device's interval file: 0 differences. Device against desktop values are reported, not limited; the regions are known to differ by 2 ms at 7 of 152 places.
+
+The scorer is committed before the run. It is run once.
+
+## Screen
+
+- A tap on a region selects its beat: a QRS selects itself, a P the QRS after it, a T the QRS before it, in the same window. A tap on nothing clears the selection.
+- The text shows the region as before and then one line per interval: the model value in ms or "unavailable" with the reason, and the reference value if there is one. A tap outside an analysed span says why nothing is measured there.
+- The selected intervals are drawn as thin lines in the upper padding inside the trace row, which is kept free by the 10% margin above the largest sample. They must fit there together with the "no samples" label.
+- The number of text lines is always reserved. So the height of the view, the trace and its scale are the same with and without a selection and for both switch positions. More text lines than in the build at 76de709 make the view lower than it was there.
+- "Show annotations" off clears the selection, the lines and the text. So does Restart. When a later window changes a cross-check status, the selected beat is measured again.
+- The switches are off by default, as before.
+
+## Tests
+
+Each rule and each reason; exact times at the 2 ms grid and with a start that is not zero; first and last beat of a span; seams; cut, disagreed, one-sample and overlapping regions; split QRS; extra P; P before T; rejected, failed, late and pending windows; stale run; tap on each wave; one to one matching and unmatched beats; text width and line count; selection cleared by Off and Restart; line positions equal to the region ends. The synthetic cases are hand-written region lists with known answers.
+
+## Device protocol
+
+Only 24AC00052B6A and dev.sweepwave.demo.benchmark; if it is not attached, this part is reported as not done. Battery at least 20%, at most 40 C. No settings change, no log clearing, no adb input events and no other device tool.
+
+- **Interaction check.** The app sends touch events to its own window: a tap on a P, a QRS and a T region, on an empty place and in a rejected span, both directions of the switch, and Restart. It starts only with its own intent extra, writes the text shown after each step into its report, and is reported apart from real touches. This tests the real touch path of the view, but it is scripted; it is not a person using the demo, and is reported as such.
+- **Performance.** Four runs of strip A as before: off, on, on, off. In the on runs a beat is selected by the app in every window that has one. Limits D1 to D4 of the annotation demo apply unchanged.
+
+## Known limits before any result
+
+- Training overlap: upstream trained this output on LUDB (its training part), QTDB and ISP, and chose checkpoints on the 41 records used here. The scores are likely to be optimistic.
+- The signal gate and event stitching failed their acceptance tests. An accepted window is not a good window.
+- Original parity: the frozen desktop/device parity test FAILED (docs/offline-ecg-ai.md). On strip A the two region files differ at 7 ends by 2 ms. The LUDB scores come from the desktop wheel. The original float model was not scored.
+- Strip A has no wave reference. Its values are unvalidated. Its source has 360 Hz (2.78 ms per sample), so the 2 ms grid is finer than the recording.
+- LUDB is 10 s of resting ECG, one lead here. QT is normally measured over several leads; a single lead value can differ from it.
