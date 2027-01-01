@@ -14,6 +14,8 @@ import android.view.View
 import dev.sweepwave.ecg.Coverage
 import dev.sweepwave.ecg.CrossCheck
 import dev.sweepwave.ecg.DemoStrip
+import dev.sweepwave.ecg.Interval
+import dev.sweepwave.ecg.IntervalLine
 import dev.sweepwave.ecg.Shown
 import dev.sweepwave.ecg.StripGeometry
 import dev.sweepwave.ecg.SweepCycles
@@ -22,6 +24,8 @@ import dev.sweepwave.ecg.Wave
 import dev.sweepwave.ecg.WaveRegion
 import dev.sweepwave.ecg.coverageText
 import dev.sweepwave.ecg.lastSampleNs
+import dev.sweepwave.ecg.lineLevel
+import dev.sweepwave.ecg.lineY
 import dev.sweepwave.ecg.traceLines
 import dev.sweepwave.poc.geometry.ViewMode
 import dev.sweepwave.poc.geometry.Viewport
@@ -35,7 +39,8 @@ import dev.sweepwave.poc.store.TraceSnapshot
  * EVERY row. The trace is identical with annotations on and off. No Paint or
  * Path is allocated in onDraw; body time is recorded in a preallocated
  * LongArray of 20000 while measuring is on, counting overflow. In SWEEP mode each
- * cycle's trace is drawn once into a cached ALPHA_8 bitmap. */
+ * cycle's trace is drawn once into a cached ALPHA_8 bitmap. Selected interval
+ * lines, when any, are drawn last in the upper padding of the trace row. */
 class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     // Inputs, set by the activity.
     var strip: DemoStrip? = null
@@ -45,7 +50,8 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     var runActive = true
     var positionNs = 0L
     var shown: Shown = Shown(emptyList(), emptyList())
-    var onRegionTap: ((WaveRegion?) -> Unit)? = null
+    var selectedLines: List<IntervalLine> = emptyList()
+    var onRegionTap: ((WaveRegion?, Long?) -> Unit)? = null
     var measuring = false
     val drawNs = LongArray(20_000)
     var drawCount = 0
@@ -64,6 +70,7 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 30, 30); textSize = 11f * density }
     private val smallText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 30, 30); textSize = 9f * density }
     private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f; color = Color.rgb(90, 90, 90) }
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = Color.rgb(60, 60, 60) }
     private val fillOnly = Paint()
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val dash: PathEffect = DashPathEffect(floatArrayOf(6f, 4f), 0f)
@@ -90,7 +97,8 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.action == MotionEvent.ACTION_UP) {
             val vp = lastViewport ?: return false
-            onRegionTap?.invoke(StripGeometry.regionAt(shown.regions, vp, lastWatermark, event.x.toDouble(), (12f * density).toDouble()))
+            onRegionTap?.invoke(StripGeometry.regionAt(shown.regions, vp, lastWatermark, event.x.toDouble(), (12f * density).toDouble()),
+                StripGeometry.timeAt(vp, lastWatermark, event.x.toDouble()))
         }
         return true
     }
@@ -187,6 +195,31 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
             }
         } else {
             drawLines(canvas, scrollLines(vp, watermark))
+        }
+        drawIntervalLines(canvas, vp, watermark, traceH) // Last, over the trace; nothing when the list is empty.
+    }
+
+    // The selected interval lines in the padding above the largest sample: the trace row keeps it free,
+    // traceH * (maxMv - largest) / (maxMv - minMv) = traceH / 12 because DemoStrip widens by 10 % per side.
+    private fun drawIntervalLines(canvas: Canvas, vp: Viewport, watermark: Long, traceH: Int) {
+        if (selectedLines.isEmpty()) return
+        val padding = traceH / 12f
+        val half = 1.5f * density // A tick of 3 * density px height, kept inside the padding.
+        for (line in selectedLines) {
+            linePaint.color = when (line.interval) { // PR and QT share a level.
+                Interval.PR -> waveColors.getValue(Wave.P)
+                Interval.QT -> waveColors.getValue(Wave.T)
+                Interval.QRS -> waveColors.getValue(Wave.QRS)
+                Interval.CENTRE -> Color.rgb(60, 60, 60)
+            }
+            val y = lineY(lineLevel(line.interval), padding)
+            for (sp in StripGeometry.spans(vp, watermark, line.fromNs, line.toNs)) {
+                val x0 = sp.x0.toFloat().coerceIn(0f, width.toFloat())
+                val x1 = sp.x1.toFloat().coerceIn(0f, width.toFloat())
+                canvas.drawLine(x0, y, x1, y, linePaint)
+                if (sp.startVisible) canvas.drawLine(x0, (y - half).coerceAtLeast(0f), x0, (y + half).coerceAtMost(padding), linePaint)
+                if (sp.endVisible) canvas.drawLine(x1, (y - half).coerceAtLeast(0f), x1, (y + half).coerceAtMost(padding), linePaint)
+            }
         }
     }
 
