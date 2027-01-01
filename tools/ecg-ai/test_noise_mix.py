@@ -8,6 +8,8 @@ data and no openecg package are needed.
 Run:  python -m unittest test_noise_mix -v   (from tools/ecg-ai)
 """
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -350,6 +352,49 @@ class TestMixRun(unittest.TestCase):
             self.assertFalse(np.array_equal(dev_counts, eval_counts))
             manifest = json.loads((out_eval / "manifest.json").read_text())
             self.assertEqual(manifest["constants"]["noise_from_s"], 905)
+
+
+class TestOverflowSkip(unittest.TestCase):
+    # -60 dB gives a gain of about 3.6 mV per count, so the mixed output
+    # is far beyond int16; the "none" level always fits.
+    def test_one_level_overflow_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = nm.main(["--ecg-dir", str(_ECG), "--noise-dir", str(_NOISE),
+                              "--out", str(out), "--records", "100",
+                              "--noise", "em", "--part", "dev",
+                              "--levels", "none,-60"])
+            self.assertEqual(rc, 0)
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual([e["id"] for e in manifest["entries"]], ["100_none"])
+            self.assertEqual(manifest["missing"],
+                             [{"id": "100_em_m60", "record": "100",
+                               "noise": "em", "snr_db": -60.0}])
+            self.assertTrue((out / "100_none.dat").is_file())
+            self.assertTrue((out / "100_none.hea").is_file())
+            self.assertFalse((out / "100_em_m60.dat").exists())
+            self.assertFalse((out / "100_em_m60.hea").exists())
+            sums = od.parse_sha256sums(out / "SHA256SUMS.txt")
+            self.assertEqual(sorted(sums), ["100_none.dat", "100_none.hea"])
+            # One line per missing id goes to stderr.
+            self.assertIn("100_em_m60", err.getvalue())
+
+    def test_every_cell_overflow_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = nm.main(["--ecg-dir", str(_ECG), "--noise-dir", str(_NOISE),
+                              "--out", str(out), "--records", "100",
+                              "--noise", "em", "--part", "dev",
+                              "--levels", "-60"])
+            self.assertEqual(rc, 2)
+            self.assertIn("100_em_m60", err.getvalue())
+            self.assertFalse((out / "SHA256SUMS.txt").exists())
+            self.assertFalse((out / "manifest.json").exists())
+            self.assertEqual(list(out.glob("*.dat")), [])
 
 
 class TestRefusals(unittest.TestCase):

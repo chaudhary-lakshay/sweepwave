@@ -450,16 +450,30 @@ class EcgWindowTest {
 
     // ---------- 8. Documented limit ----------
 
-    /**
-     * Documented limit: a 1 Hz sine with no QRS complexes is accepted. The gate
-     * measures waveform engineering properties only; it does not detect the
-     * absence of a heartbeat.
-     */
-    @Test fun documentedLimit_acceptsOneHzSineSoGateDoesNotDetectAbsentHeartbeat() {
+    // A 1 Hz sine with no QRS complexes is now rejected with MOTION: the
+    // motion gate sees a waveform that is not an ECG-like rhythm.
+    @Test fun oneHzSineIsRejectedWithMotion() {
         val rate = SampleRate(500)
         val sine = snapshot(rate, rate.ceilSamples(12 * NS_PER_SECOND)) { ch, seq ->
             sin(2 * PI * s0(seq, rate))
         }
-        assertAccepted(EcgWindowPreparer.prepare(sine, 0))
+        assertRejected(EcgWindowPreparer.prepare(sine, 0), EcgRejection.MOTION)
+    }
+
+    /**
+     * Documented limit that remains: a train of Gaussian pulses that is not
+     * an ECG (1 per second, 1 mV) is accepted. The gate measures waveform
+     * engineering properties only; it does not detect that the signal is not
+     * an ECG.
+     */
+    @Test fun documentedLimit_acceptsGaussianPulseTrainThatIsNotAnEcg() {
+        val rate = SampleRate(500)
+        val pulses = snapshot(rate, rate.ceilSamples(12 * NS_PER_SECOND)) { ch, seq ->
+            val t = s0(seq, rate)
+            var v = 0.0
+            for (k in 0..11) v += exp(-0.5 * ((t - (0.5 + k)) / 0.02).pow(2))
+            v
+        }
+        assertAccepted(EcgWindowPreparer.prepare(pulses, 0))
     }
 }

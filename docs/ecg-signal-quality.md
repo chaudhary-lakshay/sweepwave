@@ -128,3 +128,12 @@ Results with exactly these two constants (percent; "harmless" is the false rejec
 - Mixing is done per record and level. A cell that does not fit 16 bits is left out and listed, never clipped. Rates pool the cells that exist, and a G2 or G3 level with a missing em cell is marked incomplete.
 - The constants are 0.1426 and 0.6740.
 - Before the evaluation the Kotlin gate must give the same decision as the prototype on every development window.
+
+### Kotlin gate against the prototype (development data only)
+
+- The check is the last one in `EcgWindowPreparer.prepare`, with the reason `MOTION`, so every older reason keeps its precedence.
+- All 26840 development windows (11940 em and unmixed, 6258 bw, 8642 ma) get the same decision and reason as the prototype. The two measures agree to the 6 decimals of the csv. The prepared samples are byte for byte the same as before the change.
+- Scoring the em set again with the Kotlin decisions gives the accepted counts of the table above at every level. bw and ma were not scored again, because their decisions and samples are identical.
+- Preparation time on the desktop host: 3582 windows took 39.1 s before and 41.2 s after in the one pair of bench runs made without other load. That is at most about 0.6 ms per window, single run, Gradle start included. Two more pairs ran beside other jobs and showed no increase. Not measured on the device.
+- A 1 Hz sine is now rejected. Remaining limit: a regular train of narrow pulses that is not an ECG is still accepted.
+- Windows with fewer than three usable beats count as a mismatch, so a very slow rhythm or a long pause is rejected.

@@ -27,11 +27,13 @@ const val OUTPUT_STEP_NS: Long = 2_000_000L
 const val OUTPUT_SAMPLES: Int = 5000
 
 /**
- * Experimental engineering values for this proof of concept, fixed before any
- * measurement. The threshold values below were not changed after measurement,
- * but the noise metric was changed to the noisiest 2 s span (sliding by 0.5 s)
- * after the first synthetic artifact table showed that bursts passed. These
- * are NOT clinical values and must not be used for any medical decision.
+ * Experimental engineering values for this proof of concept. The older
+ * threshold values were fixed before any measurement and were not changed
+ * after measurement, but the noise metric was changed to the noisiest 2 s
+ * span (sliding by 0.5 s) after the first synthetic artifact table showed
+ * that bursts passed. The motion thresholds were chosen on development
+ * records only. These are NOT clinical values and must not be used for any
+ * medical decision.
  */
 object EcgGateThresholds {
     const val MIN_RATE_HZ = 250
@@ -43,13 +45,16 @@ object EcgGateThresholds {
     const val MAX_RANGE_MV = 10.0
     const val MAX_BASELINE_SPAN_MV = 2.0
     const val MAX_NOISE_RATIO = 0.05
+    // Chosen on development records only, see docs/ecg-signal-quality.md.
+    const val MAX_INVERSE_KURTOSIS = 0.1426
+    const val MAX_TEMPLATE_MISMATCH = 0.6740
 }
 
 /** First failing gate decides; ordering follows the documented check order. */
 enum class EcgRejection {
     UNSUPPORTED_SIGNAL, UNSUPPORTED_RATE, OUTSIDE_RECORD, HISTORY_EVICTED,
     NOT_YET_COMPLETE, MISSING_SAMPLE, INVALID_SAMPLE, NONFINITE_SAMPLE,
-    FLAT, CLIPPED, RANGE_TOO_LARGE, BASELINE_UNSTABLE, NOISY
+    FLAT, CLIPPED, RANGE_TOO_LARGE, BASELINE_UNSTABLE, NOISY, MOTION
 }
 
 /** Engineering measurements of one candidate window, in millivolts unless named otherwise. */
@@ -59,6 +64,8 @@ data class EcgWindowMetrics(
     val longestExtremeRunNs: Long,
     val baselineSpanMv: Double,
     val noiseRatio: Double,
+    val inverseKurtosis: Double,
+    val templateMismatch: Double,
 )
 
 /** Outcome of preparing one candidate window: resampled values or a typed rejection. */
@@ -160,12 +167,15 @@ object EcgWindowPreparer {
         var rangeMin = Double.POSITIVE_INFINITY
         for (v in x) { if (v > rangeMax) rangeMax = v; if (v < rangeMin) rangeMin = v }
         val out = resample(t.firstOffsetNs, rate.numerator, rate.denominator, from, startNs, n, x)
+        val motion = EcgMotionMetrics.compute(out)
         val metrics = EcgWindowMetrics(
             rangeMax - rangeMin,
             lowestSpanRange(x, times, startNs),
             longestExtremeRunNs(x, times, rangeMax, rangeMin),
             baselineSpanMv(out),
             noiseRatio(out),
+            motion.inverseKurtosis,
+            motion.templateMismatch,
         )
         if (metrics.lowestSpanRangeMv < EcgGateThresholds.FLAT_RANGE_MV)
             return rejected(EcgRejection.FLAT, metrics)
@@ -177,6 +187,9 @@ object EcgWindowPreparer {
             return rejected(EcgRejection.BASELINE_UNSTABLE, metrics)
         if (metrics.noiseRatio > EcgGateThresholds.MAX_NOISE_RATIO)
             return rejected(EcgRejection.NOISY, metrics)
+        if (metrics.inverseKurtosis > EcgGateThresholds.MAX_INVERSE_KURTOSIS ||
+            metrics.templateMismatch > EcgGateThresholds.MAX_TEMPLATE_MISMATCH)
+            return rejected(EcgRejection.MOTION, metrics)
         return EcgWindow(startNs, from, to, metrics, out)
     }
 

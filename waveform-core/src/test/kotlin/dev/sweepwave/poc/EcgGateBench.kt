@@ -218,7 +218,9 @@ object EcgGateBench {
                         .append(fmt(result.metrics.lowestSpanRangeMv)).append(',')
                         .append(result.metrics.longestExtremeRunNs).append(',')
                         .append(fmt(result.metrics.baselineSpanMv)).append(',')
-                        .append(fmt(result.metrics.noiseRatio)).append('\n')
+                        .append(fmt(result.metrics.noiseRatio)).append(',')
+                        .append(fmt(result.metrics.inverseKurtosis)).append(',')
+                        .append(fmt(result.metrics.templateMismatch)).append('\n')
                     acceptedOut += result.copyValues()
                     if (allSink != null) writeWindowBlock(allSink, block, result.copyValues())
                 }
@@ -226,10 +228,13 @@ object EcgGateBench {
                     tally.reasons[result.reason] = (tally.reasons[result.reason] ?: 0) + 1
                     csv.append(start).append(',').append(result.reason.name).append(',')
                     val m = result.metrics
-                    if (m == null) csv.append(",,,,\n")
+                    if (m == null) csv.append(",,,,,,\n")
                     else csv.append(fmt(m.rangeMv)).append(',').append(fmt(m.lowestSpanRangeMv))
                         .append(',').append(m.longestExtremeRunNs).append(',')
-                        .append(fmt(m.baselineSpanMv)).append(',').append(fmt(m.noiseRatio)).append('\n')
+                        .append(fmt(m.baselineSpanMv)).append(',')
+                        .append(fmt(m.noiseRatio)).append(',')
+                        .append(fmt(m.inverseKurtosis)).append(',')
+                        .append(fmt(m.templateMismatch)).append('\n')
                     if (allSink != null && m != null) {
                         // A rejection past FLAT means every gate up to finiteness
                         // passed, so the same samples resample exactly as in prepare().
@@ -249,7 +254,9 @@ object EcgGateBench {
         allSink?.close()
         printRecord(id, tally)
         if (dumpFolder != null) {
-            File(dumpFolder, "$id.csv").writeText("start_ns,result,range,lowest_span,extreme_run_ns,baseline_span,noise_ratio\n" + csv)
+            File(dumpFolder, "$id.csv").writeText(
+                "start_ns,result,range,lowest_span,extreme_run_ns,baseline_span,noise_ratio,"
+                    + "inverse_kurtosis,template_mismatch\n" + csv)
             val out = ByteBuffer.allocate(acceptedOut.size * OUTPUT_SAMPLES * 8).order(ByteOrder.LITTLE_ENDIAN)
             for (window in acceptedOut) for (v in window) out.putDouble(v)
             File(dumpFolder, "$id.f64").writeBytes(out.array())
@@ -517,6 +524,8 @@ object EcgGateBench {
         "lowest_span" to metrics.map { it.lowestSpanRangeMv },
         "baseline_span" to metrics.map { it.baselineSpanMv },
         "noise_ratio" to metrics.map { it.noiseRatio },
+        "inverse_kurtosis" to metrics.map { it.inverseKurtosis },
+        "template_mismatch" to metrics.map { it.templateMismatch },
         "extreme_run_ns" to metrics.map { it.longestExtremeRunNs.toDouble() },
     )
 

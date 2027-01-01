@@ -13,6 +13,13 @@ Every input file (.dat .hea .atr of a record, .dat .hea of the noise) must
 match SHA256SUMS.txt in its folder. On any verification failure the reason
 goes to stderr and the exit code is 2. --out must not exist yet.
 
+A record/level cell whose mixed output does not fit int16 no longer stops
+the run: no file is written for it, one line goes to stderr, and the
+manifest carries a "missing" list of {"id", "record", "noise", "snr_db"}
+entries (empty when none). If no cell at all could be written, the run is
+refused. mixed_counts itself still raises and never clips, and every other
+VerificationError (hash, header, no beats) still stops the run.
+
 Dependencies: numpy and the Python standard library only.
 """
 
@@ -330,6 +337,7 @@ def run(ecg_dir, noise_dir, records, noise_name, part: str, levels,
     out_dir.mkdir(parents=True, exist_ok=True)
     entries = []
     written = []
+    missing = []
     for rec_id, info in rec_infos:
         mv = info["mv"]
         beat_samples = [int(round(b * RATE)) - seg_lo
@@ -339,13 +347,28 @@ def run(ecg_dir, noise_dir, records, noise_name, part: str, levels,
         for snr in levels:
             if snr is None:
                 out_id = f"{rec_id}_none"
-                counts = mixed_counts(mv)
+                try:
+                    counts = mixed_counts(mv)
+                except od.VerificationError as exc:
+                    # Only int16 overflow may skip a cell; nothing else
+                    # reaches mixed_counts as a VerificationError.
+                    missing.append({"id": out_id, "record": rec_id,
+                                    "noise": noise_name,
+                                    "snr_db": None})
+                    print(f"missing {out_id}: {exc}", file=sys.stderr)
+                    continue
                 gain = None
             else:
                 gain = gain_for(amplitude, seg_rms, snr)
                 mixed_mv = mv[seg_lo:seg_hi] + gain * noise_centered
                 out_id = f"{rec_id}_{noise_name}_{level_token(snr)}"
-                counts = mixed_counts(mixed_mv)
+                try:
+                    counts = mixed_counts(mixed_mv)
+                except od.VerificationError as exc:
+                    missing.append({"id": out_id, "record": rec_id,
+                                    "noise": noise_name, "snr_db": float(snr)})
+                    print(f"missing {out_id}: {exc}", file=sys.stderr)
+                    continue
             write_output(out_dir, out_id, counts)
             written.append(out_id)
             entries.append({
@@ -358,6 +381,10 @@ def run(ecg_dir, noise_dir, records, noise_name, part: str, levels,
                 "noise_rms_counts": seg_rms,
                 "gain_mv_per_count": gain,
             })
+
+    if not written:
+        raise od.VerificationError(
+            "no output cell could be written: every cell exceeds int16 range")
 
     sums = []
     for out_id in written:
@@ -384,6 +411,7 @@ def run(ecg_dir, noise_dir, records, noise_name, part: str, levels,
         },
         "sha256_inputs": input_hashes,
         "entries": entries,
+        "missing": missing,
     }
     (out_dir / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
