@@ -43,7 +43,7 @@ CONFIGS = [
     ("abs", 5, 15, 0.04),
     ("abs", 5, 15, 0.12),
 ]
-CHOSEN = 0  # chosen later by the protocol on development data
+CHOSEN = 1  # by the rule of the protocol, development records only
 
 
 def taps(low_hz: int, high_hz: int) -> np.ndarray:

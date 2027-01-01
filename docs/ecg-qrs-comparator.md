@@ -106,3 +106,28 @@ A limit that cannot be evaluated has failed. These are engineering limits set by
 tools/ecg-ai/qrs_detect.py reads prepared windows and writes events.csv, first line `id,window,sample`, all events of the 10 s window. It takes no annotation, model output or record list. tools/ecg-ai/qrs_score.py reads events.csv, the wave classes and the annotations. The SHA256 of events.csv is written down before scoring.
 
 Synthetic checks with known answers: regular beats, both polarities, small narrow beside large wide beats, a tall T wave, a long pause with small noise, a baseline step, flat, noise only, wrong length, NaN, a refused window between two accepted ones, a beat exactly at 2 s and at 8 s.
+
+# Development result and choice (added before any held-out record was opened)
+
+Code 432d0f7, 22 development records, 6098 accepted windows, 45,266 counted beats, 2386 of them V.
+
+| No. | Energy, band, b | Sensitivity | PPV | V sensitivity | Smallest |
+|---|---|---|---|---|---|
+| 0 | squared, 8 to 20 Hz, 0.08 | 0.9996 | 0.9991 | 0.9954 | 0.9954 |
+| 1 | squared, 8 to 20 Hz, 0.04 | 0.9997 | 0.9985 | 0.9971 | 0.9971 |
+| 2 | squared, 8 to 20 Hz, 0.12 | 0.9994 | 0.9993 | 0.9925 | 0.9925 |
+| 3 | squared, 5 to 15 Hz, 0.08 | 0.9998 | 0.9594 | 0.9996 | 0.9594 |
+| 4 | squared, 5 to 15 Hz, 0.04 | 0.9998 | 0.9464 | 0.9996 | 0.9464 |
+| 5 | squared, 5 to 15 Hz, 0.12 | 0.9997 | 0.9644 | 0.9987 | 0.9644 |
+| 6 | absolute, 8 to 20 Hz, 0.08 | 0.9998 | 0.9890 | 0.9987 | 0.9890 |
+| 7 | absolute, 8 to 20 Hz, 0.04 | 0.9998 | 0.9845 | 0.9987 | 0.9845 |
+| 8 | absolute, 8 to 20 Hz, 0.12 | 0.9998 | 0.9958 | 0.9987 | 0.9958 |
+| 9 | absolute, 5 to 15 Hz, 0.08 | 0.9998 | 0.9215 | 0.9996 | 0.9215 |
+| 10 | absolute, 5 to 15 Hz, 0.04 | 0.9998 | 0.9151 | 0.9996 | 0.9151 |
+| 11 | absolute, 5 to 15 Hz, 0.12 | 0.9998 | 0.9254 | 0.9996 | 0.9254 |
+| | model, raw | 0.9778 | 0.9666 | 0.6014 | |
+| | model, merged | 0.9777 | 0.9994 | 0.6014 | |
+
+- By the rule, **configuration 1** is chosen: squared energy, 8 to 20 Hz, b = 0.04. There was no second round. The qrs_detect.py default is now 1.
+- The reviewer's separate program gives the same counts for all 22 records and the three methods.
+- These values are for choosing only. The same records led to this work, so they are no evidence that the detector works on others.
