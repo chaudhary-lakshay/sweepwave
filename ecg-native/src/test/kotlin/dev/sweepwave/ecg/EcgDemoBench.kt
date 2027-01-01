@@ -33,12 +33,15 @@ import java.nio.ByteOrder
  *
  * - reference.csv (optional, IN): header
  *   "id,wave,onset_ns,offset_ns"; used by "intervals" only.
+ * - ID.bcl: 5000 bytes (0..5) for each ACCEPTED window, in index order,
+ *   next to ID.cls; used by "beats" only.
  *
  * Usage:
  *   EcgDemoBench prepare IN OUT
  *   EcgDemoBench regions IN PREPARED CLASSES OUTFILE
  *   EcgDemoBench intervals IN PREPARED CLASSES OUTFILE
  *   EcgDemoBench rates IN PREPARED CLASSES OUTDIR
+ *   EcgDemoBench beats IN PREPARED CLASSES OUTFILE
  */
 object EcgDemoBench {
 
@@ -65,9 +68,15 @@ object EcgDemoBench {
                 val (settled, rows) = rates(File(args[1]), File(args[2]), File(args[3]), File(args[4]))
                 println("windows=$settled rows=$rows")
             }
+            "beats" -> {
+                require(args.size == 5) { "usage: beats IN PREPARED CLASSES OUTFILE" }
+                val (settled, rows) = beats(File(args[1]), File(args[2]), File(args[3]), File(args[4]))
+                println("windows=$settled rows=$rows")
+            }
             else -> error(
                 "usage: EcgDemoBench prepare IN OUT | regions IN PREPARED CLASSES OUTFILE" +
-                    " | intervals IN PREPARED CLASSES OUTFILE | rates IN PREPARED CLASSES OUTDIR")
+                    " | intervals IN PREPARED CLASSES OUTFILE | rates IN PREPARED CLASSES OUTDIR" +
+                    " | beats IN PREPARED CLASSES OUTFILE")
         }
     }
 
@@ -154,8 +163,11 @@ object EcgDemoBench {
 
     // --- shared settle ---------------------------------------------------------
 
-    /** One settled record: its manifest row and settled state. */
-    data class SettledRecord(val meta: ManifestRow, val state: AnnotationState)
+    /** One settled record: its manifest row, settled state and the
+     * indexes, in index order, of its accepted windows: the positions in
+     * ID.cls and ID.bcl, which hold only the accepted windows. */
+    data class SettledRecord(val meta: ManifestRow, val state: AnnotationState,
+                             val acceptedWindowIndexes: List<Int>)
 
     /** Reads and settles every row of PREPARED/windows.csv, in manifest
      * order (Analysed from a slice of CLASSES/ID.cls, or Rejected) with
@@ -182,7 +194,7 @@ object EcgDemoBench {
                 require(state0.windowCount == 0) {
                     "${meta.id}: no rows in windows.csv but windowCount is ${state0.windowCount}"
                 }
-                records += SettledRecord(meta, state0)
+                records += SettledRecord(meta, state0, emptyList())
                 continue
             }
             require(mine.size == state0.windowCount) {
@@ -202,6 +214,7 @@ object EcgDemoBench {
             } else null
             var state = state0
             var acceptedIndex = 0
+            val acceptedIdx = ArrayList<Int>()
             for (k in mine.indices) {
                 val w = mine[k]
                 require(w.index == k.toLong()) {
@@ -213,6 +226,7 @@ object EcgDemoBench {
                 val outcome = if (w.result == "ACCEPTED") {
                     val from = acceptedIndex * EcgModel.SAMPLES
                     val cls = classBytes(clsBytes!!.copyOfRange(from, from + EcgModel.SAMPLES))
+                    acceptedIdx += k
                     acceptedIndex++
                     WindowOutcome.Analysed(cls)
                 } else {
@@ -227,7 +241,7 @@ object EcgDemoBench {
                 state = state.settle(1, k, outcome, state0.windowStartNs(k) + WINDOW_NS)
                 settled++
             }
-            records += SettledRecord(meta, state)
+            records += SettledRecord(meta, state, acceptedIdx)
         }
         return records to settled
     }
@@ -271,6 +285,49 @@ object EcgDemoBench {
         var rows = 0
         for (rec in records) {
             val text = intervalRows(rec.meta.id, rec.state, byId[rec.meta.id] ?: emptyList())
+            out.append(text)
+            rows += text.count { it == '\n' }
+        }
+        outFile.writeText(out.toString())
+        return settled to rows
+    }
+
+    // --- beats ---------------------------------------------------------------
+
+    /** beats IN PREPARED CLASSES OUTFILE: settles every window and writes
+     * the beat rows of every record to OUTFILE. The beat class input is
+     * CLASSES/ID.bcl next to ID.cls, the same layout: 5000 bytes 0..5 per
+     * accepted window, in index order; a record without accepted windows
+     * needs no file. A wrong size or a value above 5 is refused. Returns
+     * (settledWindows, rows). */
+    fun beats(inDir: File, preparedDir: File, classesDir: File, outFile: File): Pair<Int, Int> {
+        val (records, settled) = settledRecords(inDir, preparedDir, classesDir)
+        val out = StringBuilder(BEATS_HEADER).append('\n')
+        var rows = 0
+        for (rec in records) {
+            val accepted = rec.acceptedWindowIndexes
+            val bcl = if (accepted.isNotEmpty()) {
+                val file = File(classesDir, "${rec.meta.id}.bcl")
+                require(file.isFile) { "missing ${file.path}" }
+                val bytes = file.readBytes()
+                require(bytes.size == accepted.size * EcgModel.SAMPLES) {
+                    "${file.name} size ${bytes.size} != ${accepted.size} accepted windows x ${EcgModel.SAMPLES} bytes"
+                }
+                for (b in bytes) {
+                    require(b.toInt() in 0..5) { "beat class byte ${b.toInt()} above 5" }
+                }
+                bytes
+            } else null
+            // ID.bcl holds only the accepted windows, in index order: a
+            // window reads the slice at its position among the accepted
+            // ones, the same list ID.cls uses.
+            val posByWindow = HashMap<Int, Int>()
+            accepted.forEachIndexed { pos, w -> posByWindow[w] = pos }
+            val text = beatRows(rec.meta.id, rec.state) { window ->
+                val pos = posByWindow[window]
+                if (pos == null || bcl == null) null
+                else bcl.copyOfRange(pos * EcgModel.SAMPLES, (pos + 1) * EcgModel.SAMPLES)
+            }
             out.append(text)
             rows += text.count { it == '\n' }
         }

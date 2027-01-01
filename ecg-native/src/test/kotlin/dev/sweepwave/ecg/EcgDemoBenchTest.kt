@@ -379,6 +379,112 @@ class EcgDemoBenchTest {
         }
     }
 
+    // --- beats ---------------------------------------------------------------
+
+    /** regionSetup plus an ID.bcl with the same layout: 5000 bytes 0..5
+     * per accepted window. */
+    private fun beatsSetup(cls: IntArray, bcl: ByteArray, tag: String): Triple<File, File, File> {
+        val (inDir, prepared, clsDir) = regionSetup(cls, tag)
+        File(clsDir, "rec.bcl").writeBytes(bcl)
+        return Triple(inDir, prepared, clsDir)
+    }
+
+    @Test
+    fun beatsCommandWritesTheFile() {
+        // P 1000..1050, QRS 1500..1600, T 2000..2100; VPC painted over
+        // the whole QRS region. The rejected record has no region and no
+        // row.
+        val a = IntArray(5000)
+        for (i in 1000..1050) a[i] = 1
+        for (i in 1500..1600) a[i] = 2
+        for (i in 2000..2100) a[i] = 3
+        val b = ByteArray(5000)
+        for (i in 1500..1600) b[i] = 2
+        val (inDir, prepared, clsDir) = beatsSetup(a, b, "b0")
+        val outFile = tmp.newFile("b0.csv")
+        val (settled, rows) = EcgDemoBench.beats(inDir, prepared, clsDir, outFile)
+        assertEquals(2, settled)
+        assertEquals(1, rows)
+        assertEquals(
+            "id,window,qrs_onset_ns,class,reason\n" +
+                "rec,0,3000000000,vpc,\n",
+            outFile.readText())
+    }
+
+    @Test
+    fun mainBeatsWritesTheFile() {
+        val (inDir, prepared, clsDir) = beatsSetup(IntArray(5000), ByteArray(5000), "b1")
+        val outFile = tmp.newFile("b1.csv")
+        EcgDemoBench.main(arrayOf("beats", inDir.path, prepared.path, clsDir.path, outFile.path))
+        // Empty hand-painted classes: no region at all, header only.
+        assertEquals(
+            listOf("id,window,qrs_onset_ns,class,reason"),
+            outFile.readLines())
+    }
+
+    @Test
+    fun beatsCutsTheFileAtAcceptedPositionsNotWindowIndexes() {
+        // Windows accepted, REJECTED, accepted: ID.bcl holds only the two
+        // accepted windows in index order, so window 2 reads the SECOND
+        // slice. Cutting at window * 5000 instead would read past the end
+        // of the file for window 2 and answer none.
+        val inDir = tmp.newFolder("bk-in")
+        EcgDemoBench.writeDoubles(File(inDir, "rec24.f64"), DoubleArray(12000))
+        manifest(inDir, "rec24 500 12000")
+        val prepared = tmp.newFolder("bk-prepared")
+        File(prepared, "windows.csv").writeText(
+            "id,index,start_ns,result\n" +
+                "rec24,0,0,ACCEPTED\n" +
+                "rec24,1,6000000000,MISSING_SAMPLE\n" +
+                "rec24,2,12000000000,ACCEPTED\n")
+        val clsDir = tmp.newFolder("bk-classes")
+        // Both accepted windows: P 1000..1050, QRS 1500..1600, T
+        // 2000..2100, so both QRS regions are eligible.
+        val a = IntArray(5000)
+        for (i in 1000..1050) a[i] = 1
+        for (i in 1500..1600) a[i] = 2
+        for (i in 2000..2100) a[i] = 3
+        File(clsDir, "rec24.cls").writeBytes(ByteArray(10000) { a[it % 5000].toByte() })
+        // VPC over the QRS of window 0 (first slice), sinus over the QRS
+        // of window 2 (second slice), at its own samples 1500..1600.
+        val b = ByteArray(10000)
+        for (i in 1500..1600) {
+            b[i] = 2
+            b[5000 + i] = 1
+        }
+        File(clsDir, "rec24.bcl").writeBytes(b)
+        val outFile = tmp.newFile("bk.csv")
+        val (settled, rows) = EcgDemoBench.beats(inDir, prepared, clsDir, outFile)
+        assertEquals(3, settled)
+        assertEquals(2, rows)
+        assertEquals(
+            "id,window,qrs_onset_ns,class,reason\n" +
+                "rec24,0,3000000000,vpc,\n" +
+                "rec24,2,15000000000,sinus,\n",
+            outFile.readText())
+    }
+
+    @Test
+    fun beatsRefusals() {
+        // A beat class byte above 5.
+        run {
+            val b = ByteArray(5000); b[10] = 6
+            val (inDir, prepared, clsDir) = beatsSetup(IntArray(5000), b, "b2")
+            expectRefusal { EcgDemoBench.beats(inDir, prepared, clsDir, tmp.newFile("b-r2.csv")) }
+        }
+        // A wrong ID.bcl file size.
+        run {
+            val (inDir, prepared, clsDir) = beatsSetup(IntArray(5000), ByteArray(5000), "b3")
+            File(clsDir, "rec.bcl").writeBytes(ByteArray(4999))
+            expectRefusal { EcgDemoBench.beats(inDir, prepared, clsDir, tmp.newFile("b-r3.csv")) }
+        }
+        // A missing ID.bcl for a record with an accepted window.
+        run {
+            val (inDir, prepared, clsDir) = regionSetup(IntArray(5000), "b4")
+            expectRefusal { EcgDemoBench.beats(inDir, prepared, clsDir, tmp.newFile("b-r4.csv")) }
+        }
+    }
+
     // --- rates ---------------------------------------------------------------
 
     /** QRS samples c/2-1..c/2+1, T samples c/2+20..c/2+22 after EVERY
