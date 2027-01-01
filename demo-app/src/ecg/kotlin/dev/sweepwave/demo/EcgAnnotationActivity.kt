@@ -191,7 +191,7 @@ class EcgAnnotationActivity : Activity() {
     }
     private fun showState() {
         val b = StringBuilder()
-        if (annotationsOn) b.append(DISCLAIMER).append('\n')
+        b.append(DISCLAIMER).append('\n') // Always, so that the switch does not change the height of the view.
         strip?.let { s ->
             b.append("source: ").append(s.source.source).append('\n')
             b.append("changes: ").append(s.source.changes).append('\n')
