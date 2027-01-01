@@ -23,3 +23,10 @@ tasks.register('ecgGateBench', JavaExec) {
     mainClass = 'dev.sweepwave.poc.EcgGateBench'
     maxHeapSize = '1g'
 }
+
+tasks.register('ecgStitchBench', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.sweepwave.poc.EcgStitchBench'
+    maxHeapSize = '1g'
+}

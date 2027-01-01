@@ -100,3 +100,7 @@ Ten development records at six phases, desktop wheel, committed motion gate, `st
 - The exposure for harm is 0 in every set: no annotated beat pair closer than 300 ms lies across a boundary with both windows observed. Zero harm therefore proves little here. Close beats are covered by synthetic tests only.
 - The 14 unmixed duplicates that stay were read one by one at M = 40 ms. In all 14, one window by itself reports two events near the beat, one on each side of the boundary (window k+1 in 13 cases, window k in one case in record 210; spacing 17 to 102 ms; 7 of the 14 are in record 118). That is a double detection inside one window. Rule 5 keeps two events of one window on purpose, because they could be two beats, so no M can fix these cases. The frozen definition of a duplicate counts them all the same.
 - S2 asks for 90% of the duplicates. On development data the share is 66%, so a failed S2 on the evaluation records is likely. It will be reported, not repaired: rule, definition and criteria stay as frozen.
+
+### Kotlin stitcher against the reference
+
+`EcgEventStitcher` was replayed on all 180 development sessions at M = 40 ms, in prompt and late mode, with `ecgStitchBench` and `stitch_score.py compare`: 392962 released events (211986 prompt, 180976 late), 0 different positions in time, source, owner, basis, uncertainty or release time. The class is not connected to `EcgAnalysis` yet, and no evaluation record has been opened.
