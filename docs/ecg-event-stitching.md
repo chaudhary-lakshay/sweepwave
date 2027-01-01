@@ -82,3 +82,21 @@ One run, after code and scorer are committed. It may be restarted after a crash 
 ## Results
 
 The text above this heading is the frozen protocol.
+
+### Development results and choice of M
+
+Ten development records at six phases, desktop wheel, committed motion gate, `stitch_score.py score`. 17097 of 17960 unmixed windows were accepted, 7084 of 8910 at 12 dB and 2973 of 8910 at 6 dB. The six phases share the same beats, so the cases are not independent.
+
+| Set | M | Duplicates fixed | Lost beats fixed | Harmed | False events within 300 ms, plain / stitched | Missed beats within 300 ms, plain / stitched |
+|---|---|---|---|---|---|---|
+| unmixed | 20 ms | 26 of 41 | 46 of 47 | 0 | 295 / 272 | 271 / 225 |
+| unmixed | 40 to 150 ms, all equal | 27 of 41 | 47 of 47 | 0 | 295 / 271 | 271 / 224 |
+| 12 dB | 40 ms | 15 of 31 | 16 of 16 | 0 | 338 / 325 | 33 / 17 |
+| 6 dB | 40 ms | 4 of 21 | 9 of 9 | 0 | 215 / 212 | 17 / 8 |
+
+**M = 40 ms.** No candidate fixes 95% of the duplicates. The second line of the rule applies: zero harmed beats, most fixed cases (74), smallest M.
+
+- No S1 or S5 violation in any set, in prompt and late mode.
+- The exposure for harm is 0 in every set: no annotated beat pair closer than 300 ms lies across a boundary with both windows observed. Zero harm therefore proves little here. Close beats are covered by synthetic tests only.
+- The 14 unmixed duplicates that stay were read one by one at M = 40 ms. In all 14, window k+1 itself reports two events near the beat, one on each side of the boundary (spacing 17 to 102 ms, half of them in record 118). That is a double detection inside one window. Rule 5 keeps two events of one window on purpose, because they could be two beats, so no M can fix these cases. The frozen definition of a duplicate counts them all the same.
+- S2 asks for 90% of the duplicates. On development data the share is 66%, so a failed S2 on the evaluation records is likely. It will be reported, not repaired: rule, definition and criteria stay as frozen.
