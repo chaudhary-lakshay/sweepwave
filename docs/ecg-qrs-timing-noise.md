@@ -105,3 +105,36 @@ Also reported without a limit: V P95 and median for the model; errors with both 
 # Code and checks
 
 tools/ecg-ai/qrs_refine.py (stages) and qrs_refine_score.py (scorer); qrs_detect.py and qrs_score.py keep their behaviour. Synthetic checks with known answers: wide biphasic beat in both polarities, small beat beside a large one, burst of noise, event near the window ends, two events 200 ms apart, order after moving, both stages off gives the original list.
+
+# Result on the development records (set A, before the final run)
+
+Code 7fcb19e (stages) and 2455dcf (scorer). Both stages off gives the original event file byte for byte.
+
+**Rejection: N3 is chosen.** It was the only allowed candidate besides the original.
+
+| | False per hour, 12 and 6 dB together | Unmixed: sensitivity / V | 12 dB: PPV / V sensitivity | 6 dB: PPV / V sensitivity | Allowed |
+|---|---|---|---|---|---|
+| N0 | 448.7 | 0.9997 / 0.9971 | 0.929 / 0.996 | 0.863 / 0.994 | yes |
+| N1 | 246.4 | 0.9991 / 0.9874 | 0.965 / 0.991 | 0.910 / 0.992 | no: V unmixed |
+| N2 | 142.7 | 0.9974 / 0.9619 | 0.980 / 0.962 | 0.944 / 0.963 | no: five reasons |
+| **N3** | 423.3 | 0.9997 / 0.9966 | 0.932 / 0.993 | 0.872 / 0.980 | **yes** |
+| N4 | 368.9 | 0.9993 / 0.9929 | 0.938 / 0.977 | 0.891 / 0.949 | no: V |
+| N5 | 301.7 | 0.9978 / 0.9711 | 0.945 / 0.944 | 0.915 / 0.906 | no: six reasons |
+| N6 | 236.3 | 0.9991 / 0.9874 | 0.966 / 0.989 | 0.913 / 0.980 | no: V unmixed |
+| Model, merged | 216.7 | 0.9777 / 0.6014 | 0.970 | | |
+
+N3 removes only 6% of the false events. The model has 133.7 per hour at 12 dB and 377.2 at 6 dB; N3 has 324.2 and 640.2. So M-a is not expected to pass. The rules that remove more also remove small V beats.
+
+**Event time: the original (T0) stays. The stage failed to improve.**
+
+| | Worst record: 95% of the V error, ms | Allowed |
+|---|---|---|
+| T0 | 47.8 (213) | yes |
+| T1 | 71.4 (214) | yes |
+| T2 | 87.8 (213) | no: N beats in 21 records |
+| T3 | 54.4 (213) | yes |
+| T4 | 54.4 (213) | no: N beats in 111 and 228 |
+
+T1 and T3 do remove the shift of the median (219, 221, 233: from +36, +36, -37 ms to within 4 ms) and help record 111. But in 213 and 214 more V events land on the wrong deflection, and the rule looks at the worst record. There is no second round and the rule is not changed afterwards.
+
+So in the final run "time only" is the original and "both" is N3. The time limits then measure the original detector, on set C for the first time on independent records.
