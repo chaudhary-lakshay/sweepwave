@@ -2,12 +2,14 @@ package dev.sweepwave.poc
 
 import dev.sweepwave.poc.analysis.EcgAnalysis
 import dev.sweepwave.poc.analysis.EcgAnalysisStats
+import dev.sweepwave.poc.analysis.EcgEventBasis
 import dev.sweepwave.poc.analysis.EcgRejection
 import dev.sweepwave.poc.analysis.EcgWindow
 import dev.sweepwave.poc.analysis.EcgWindowMonitor
 import dev.sweepwave.poc.analysis.EcgWindowPreparer
 import dev.sweepwave.poc.analysis.Ready
 import dev.sweepwave.poc.analysis.RejectedEcgWindow
+import dev.sweepwave.poc.analysis.StitchedEcgEvent
 import dev.sweepwave.poc.api.RegularChannel
 import dev.sweepwave.poc.api.ReplayPlan
 import dev.sweepwave.poc.api.SignalKind
@@ -29,6 +31,7 @@ import dev.sweepwave.poc.time.SampleRate
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.*
 import org.junit.Test
@@ -108,6 +111,9 @@ class EcgAnalysisTest {
     private fun start(s: ReplaySession) {
         assertEquals(Outcome.APPLIED, s.submit(Control.START).await(3000))
     }
+
+    /** Milliseconds to nanoseconds, the one conversion for the tests below. */
+    private fun t(ms: Long) = ms * 1_000_000L
 
     // ---------- 1. Happy path: threads, ready, accepted, ownedDetections ----------
 
@@ -820,6 +826,338 @@ class EcgAnalysisTest {
             }
         } finally {
             a.close()
+        }
+    }
+
+    // ---------- 19. Stitching: a duplicate is merged and a lost beat recovered ----------
+
+    @Test fun stitchingMergesDuplicateAndRecoversLostBeat() {
+        // 23 s record: windows 0, 1, 2 with boundaries at 8 s and 14 s.
+        // 7.990 / 8.010 s straddle the first boundary (duplicate), 14.010 /
+        // 13.990 s the second one (lost beat).
+        val a = EcgAnalysis("ecg") { w ->
+            when (w.startNs) {
+                0L -> listOf(t(7990))
+                6_000_000_000L -> listOf(t(8010), t(14010))
+                else -> listOf(t(13990))
+            }
+        }
+        val events = CopyOnWriteArrayList<Pair<Long, StitchedEcgEvent>>()
+        a.stitchListener = { epoch, list -> list.forEach { events += epoch to it } }
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            advance(s, clock, 24_000)
+            waitFor("accepted 3") { a.stats.accepted == 3L }
+            assertEquals(2L, a.stats.stitchedEvents)
+            assertEquals(1L, a.stats.stitchSuppressed)
+            assertEquals(1L, a.stats.stitchRecovered)
+            assertEquals(2L, a.stats.ownedDetections)
+            assertEquals(
+                listOf(
+                    StitchedEcgEvent(t(7990), 0, 0, EcgEventBasis.AGREED, t(20)),
+                    StitchedEcgEvent(t(14010), 1, 2, EcgEventBasis.AGREED, t(20)),
+                ),
+                events.map { it.second })
+        } finally {
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 20. Stitching: a failure at the record end releases the held event ----------
+
+    @Test fun failureAtTheRecordEndReleasesTheHeldEvent() {
+        val a = EcgAnalysis("ecg") { w ->
+            when (w.startNs) {
+                6_000_000_000L -> listOf(t(13980))
+                12_000_000_000L -> throw RuntimeException("boom")
+                else -> emptyList()
+            }
+        }
+        val events = CopyOnWriteArrayList<Pair<Long, StitchedEcgEvent>>()
+        a.stitchListener = { epoch, list -> list.forEach { events += epoch to it } }
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            advance(s, clock, 24_000)
+            waitFor("failed 1 and stitched 1") {
+                a.stats.failed == 1L && a.stats.stitchedEvents == 1L
+            }
+            // The held 13.980 s lies in the zone of the boundary at 14 s, whose
+            // right neighbour (window 2) failed: the zone stays unobserved.
+            assertEquals(
+                listOf(
+                    StitchedEcgEvent(
+                        t(13980), 1, 1, EcgEventBasis.NEIGHBOUR_UNOBSERVED, null),
+                ),
+                events.map { it.second })
+        } finally {
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 21. Stitching: a gate-rejected window releases nothing in its span ----------
+
+    @Test fun gateRejectedWindowReleasesNothingInItsSpan() {
+        val a = EcgAnalysis("ecg",
+            preparer = { snap, start ->
+                // Window 1 (start 6 s) is gate-rejected, as in
+                // rejectedWindowCountsRejectedAndNotReady.
+                if (start == 6_000_000_000L)
+                    RejectedEcgWindow(start, EcgRejection.MISSING_SAMPLE, null)
+                else
+                    EcgWindowPreparer.prepare(snap, start)
+            },
+            detector = { w ->
+                when (w.startNs) {
+                    0L -> listOf(t(7980), t(8020))
+                    else -> listOf(t(13990), t(14020))
+                }
+            })
+        val events = CopyOnWriteArrayList<Pair<Long, StitchedEcgEvent>>()
+        a.stitchListener = { epoch, list -> list.forEach { events += epoch to it } }
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            advance(s, clock, 24_000)
+            waitFor("rejected 1 and accepted 2") {
+                a.stats.rejected == 1L && a.stats.accepted == 2L
+            }
+            // 8.020 s and 13.990 s lie in the owned span of the unobserved
+            // window 1: neither is released.
+            assertEquals(
+                listOf(
+                    StitchedEcgEvent(
+                        t(7980), 0, 0, EcgEventBasis.NEIGHBOUR_UNOBSERVED, null),
+                    StitchedEcgEvent(
+                        t(14020), 2, 2, EcgEventBasis.NEIGHBOUR_UNOBSERVED, null),
+                ),
+                events.map { it.second })
+        } finally {
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 22. Stitching: late and queue-full windows release nothing ----------
+
+    @Test fun lateAndQueueFullWindowsReleaseNothing() {
+        val release = CountDownLatch(1)
+        val a = EcgAnalysis("ecg") { w ->
+            if (w.startNs == 0L) release.await(20, TimeUnit.SECONDS)
+            listOf(w.startNs + t(3000), w.startNs + t(7990))
+        }
+        val events = CopyOnWriteArrayList<Pair<Long, StitchedEcgEvent>>()
+        a.stitchListener = { epoch, list -> list.forEach { events += epoch to it } }
+        val clock = Clock()
+        val s = ReplaySession(plan(40), clock, analysis = a)
+        try {
+            start(s)
+            // 40 s record: windows 0..5. Window 0 blocks the worker; windows 1
+            // and 2 fill the queue; window 3 (due when its full 10 s window is
+            // committed, so at a watermark of 28 s, that is clock ~28.5 s:
+            // the review said 28_000, which cannot reach that watermark) finds
+            // the queue full. Window 0 expires. Nothing is released yet.
+            advance(s, clock, 28_500)
+            waitFor("queueFull 1 and expired 1") {
+                a.stats.queueFull == 1L && a.stats.expired == 1L
+            }
+            assertTrue("Nothing may be released before the release",
+                events.isEmpty())
+            // Window 0's late result is refused and settles nothing (its index
+            // was already settled as expired); windows 1 and 2 are accepted.
+            release.countDown()
+            waitFor("refused 1 and accepted 2") {
+                a.stats.refused == 1L && a.stats.accepted == 2L
+            }
+            advance(s, clock, 41_000)
+            waitFor("accepted 4") { a.stats.accepted == 4L }
+            assertEquals(
+                listOf(
+                    StitchedEcgEvent(t(9000), 1, 1, EcgEventBasis.INTERIOR, null),
+                    StitchedEcgEvent(t(13990), 1, 1, EcgEventBasis.NOT_AGREED, null),
+                    StitchedEcgEvent(t(15000), 2, 2, EcgEventBasis.INTERIOR, null),
+                    // In the zone of the boundary at 20 s, whose neighbour
+                    // (window 3) was queue-full, hence unobserved.
+                    StitchedEcgEvent(
+                        t(19990), 2, 2, EcgEventBasis.NEIGHBOUR_UNOBSERVED, null),
+                    StitchedEcgEvent(t(27000), 4, 4, EcgEventBasis.INTERIOR, null),
+                    StitchedEcgEvent(t(31990), 4, 4, EcgEventBasis.NOT_AGREED, null),
+                    StitchedEcgEvent(t(33000), 5, 5, EcgEventBasis.INTERIOR, null),
+                    // The last window has no right neighbour: window 6 does
+                    // not exist.
+                    StitchedEcgEvent(
+                        t(37990), 5, 5, EcgEventBasis.NEIGHBOUR_UNOBSERVED, null),
+                ),
+                events.map { it.second })
+        } finally {
+            release.countDown()
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 23. Stitching: an old-epoch result never reaches the new stitcher ----------
+
+    @Test fun stopWhileDetectorBlocksReleasesNothingOfTheOldEpoch() {
+        staleEpochStitchingCommon(Control.STOP, throwOldResult = false)
+    }
+
+    @Test fun restartWhileDetectorBlocksReleasesNothingOfTheOldEpoch() {
+        staleEpochStitchingCommon(Control.RESTART, throwOldResult = false)
+    }
+
+    @Test fun stopWithThrowingOldDetectorReleasesNothingOfTheOldEpoch() {
+        staleEpochStitchingCommon(Control.STOP, throwOldResult = true)
+    }
+
+    @Test fun restartWithThrowingOldDetectorReleasesNothingOfTheOldEpoch() {
+        staleEpochStitchingCommon(Control.RESTART, throwOldResult = true)
+    }
+
+    private fun staleEpochStitchingCommon(command: Control, throwOldResult: Boolean) {
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val blocked = AtomicBoolean(true)
+        // The detector blocks only on its first call for start 6 s (window 1
+        // of the old epoch); every other call returns normally.
+        val a = EcgAnalysis("ecg") { w ->
+            if (w.startNs == 6_000_000_000L && blocked.compareAndSet(true, false)) {
+                entered.countDown()
+                release.await(20, TimeUnit.SECONDS)
+                if (throwOldResult) throw RuntimeException("old epoch")
+            }
+            listOf(w.startNs + t(3000), w.startNs + t(7990))
+        }
+        val events = CopyOnWriteArrayList<Pair<Long, StitchedEcgEvent>>()
+        a.stitchListener = { epoch, list -> list.forEach { events += epoch to it } }
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            // Window 0 is accepted: 3.000 s is released, 7.990 s is held for
+            // the neighbour window 1, which blocks the worker.
+            advance(s, clock, 17_000)
+            waitFor("accepted 1") { a.stats.accepted == 1L }
+            assertTrue("Blocked detector call must be entered",
+                entered.await(8, TimeUnit.SECONDS))
+            assertEquals(
+                listOf(
+                    StitchedEcgEvent(t(3000), 0, 0, EcgEventBasis.INTERIOR, null)),
+                events.map { it.second })
+            assertEquals(Outcome.APPLIED, s.submit(command).await(3000))
+            // RESTART has already started the new epoch; STOP needs a START.
+            if (command == Control.STOP) start(s)
+            // The old result arrives first as refused (or failed) and must
+            // release nothing: the list still has one entry.
+            release.countDown()
+            if (throwOldResult) waitFor("failed 1") { a.stats.failed == 1L }
+            else waitFor("refused 1") { a.stats.refused == 1L }
+            assertEquals("Only 3.000 may be released before the advance", 1, events.size)
+            advance(s, clock, 41_000, anchorMs = 17_000)
+            // accepted 4: window 0 of the old epoch plus windows 0..2 of the
+            // new one.
+            waitFor("accepted 4") { a.stats.accepted == 4L }
+            val oldEpoch = events[0].first
+            assertEquals("The old epoch must have exactly one entry",
+                listOf(oldEpoch), events.filter { it.first == oldEpoch }.map { it.first })
+            val newEntries = events.filter { it.first != oldEpoch }.map { it.second }
+            assertEquals(
+                listOf(
+                    StitchedEcgEvent(t(3000), 0, 0, EcgEventBasis.INTERIOR, null),
+                    StitchedEcgEvent(t(7990), 0, 0, EcgEventBasis.NOT_AGREED, null),
+                    StitchedEcgEvent(t(9000), 1, 1, EcgEventBasis.INTERIOR, null),
+                    StitchedEcgEvent(t(13990), 1, 1, EcgEventBasis.NOT_AGREED, null),
+                    StitchedEcgEvent(t(15000), 2, 2, EcgEventBasis.INTERIOR, null),
+                    StitchedEcgEvent(
+                        t(19990), 2, 2, EcgEventBasis.NEIGHBOUR_UNOBSERVED, null),
+                ),
+                newEntries)
+            assertTrue("The new epoch must be larger than the old one",
+                newEntries.isNotEmpty() && events.last().first > oldEpoch)
+            assertBalanced(a.stats, "stale epoch stitching $command throw=$throwOldResult")
+        } finally {
+            release.countDown()
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
+
+    // ---------- 24. Stitching: close releases nothing pending ----------
+
+    @Test fun closeReleasesNothingPending() {
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val blocked = AtomicBoolean(true)
+        val detectorThread = arrayOfNulls<Thread>(1)
+        // The same detector as in the stale-epoch tests, returning normally.
+        val a = EcgAnalysis("ecg") { w ->
+            detectorThread[0] = Thread.currentThread()
+            if (w.startNs == 6_000_000_000L && blocked.compareAndSet(true, false)) {
+                entered.countDown()
+                release.await(20, TimeUnit.SECONDS)
+            }
+            listOf(w.startNs + t(3000), w.startNs + t(7990))
+        }
+        val events = CopyOnWriteArrayList<Pair<Long, StitchedEcgEvent>>()
+        a.stitchListener = { epoch, list -> list.forEach { events += epoch to it } }
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            advance(s, clock, 17_000)
+            waitFor("accepted 1") { a.stats.accepted == 1L }
+            assertTrue("Blocked detector call must be entered",
+                entered.await(8, TimeUnit.SECONDS))
+            // The held 7.990 s is discarded by the close and never released.
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(3000).outcome)
+            val frozen = a.stats
+            release.countDown()
+            val th = detectorThread[0]
+            assertNotNull(th)
+            th!!.join(5000)
+            assertFalse("Analysis thread must end", th.isAlive)
+            Thread.sleep(100)
+            assertEquals("Stats must not change after the close", frozen, a.stats)
+            assertEquals(
+                listOf(
+                    StitchedEcgEvent(t(3000), 0, 0, EcgEventBasis.INTERIOR, null)),
+                events.map { it.second })
+        } finally {
+            release.countDown()
+            s.requestShutdown().await(6000)
+        }
+    }
+
+    // ---------- 25. Stitching: an internal failure releases nothing pending ----------
+
+    @Test fun internalFailureReleasesNothingPending() {
+        // The "evil" list of internalFailureDisablesOnlyTheAnalysis: reading
+        // it on the owner thread throws and disables the analysis.
+        fun evil(): List<Long> = object : List<Long> by emptyList<Long>() {
+            override fun iterator(): MutableIterator<Long> =
+                throw UnsupportedOperationException("boom")
+        }
+        val a = EcgAnalysis("ecg") { w ->
+            if (w.startNs == 6_000_000_000L) evil()
+            else listOf(t(3000), t(7990))
+        }
+        val events = CopyOnWriteArrayList<Pair<Long, StitchedEcgEvent>>()
+        a.stitchListener = { epoch, list -> list.forEach { events += epoch to it } }
+        val clock = Clock()
+        val s = ReplaySession(plan(), clock, analysis = a)
+        try {
+            start(s)
+            advance(s, clock, 24_000)
+            waitFor("disabled") { a.stats.disabledReason != null }
+            // The held 7.990 s of window 0 is discarded by the internal
+            // failure and never released.
+            assertEquals(
+                listOf(
+                    StitchedEcgEvent(t(3000), 0, 0, EcgEventBasis.INTERIOR, null)),
+                events.map { it.second })
+        } finally {
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
         }
     }
 }

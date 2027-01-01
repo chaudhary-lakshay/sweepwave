@@ -50,6 +50,15 @@ data class EcgAnalysisStats(
     val prepareNsTotal: Long = 0,
     val prepareNsMax: Long = 0,
     val windowStepNsMax: Long = 0,
+    /**
+     * Stitching counters, engineering counts over all epochs, not beat
+     * counts: [stitchedEvents] counts the final released events of
+     * EcgEventStitcher, and events still pending at a discard (STOP, ERROR,
+     * a new epoch, close or an internal failure) are in none of the three.
+     */
+    val stitchedEvents: Long = 0,
+    val stitchSuppressed: Long = 0,
+    val stitchRecovered: Long = 0,
 )
 
 /**
@@ -62,9 +71,15 @@ data class EcgAnalysisStats(
 private sealed interface JobResult {
     class Success(val ticket: EcgWindowTicket, val times: List<Long>, val prepareNs: Long) : JobResult
     class GateRejected(val ticket: EcgWindowTicket, val prepareNs: Long) : JobResult
-    class Failure(val prepareNs: Long?) : JobResult
+    class Failure(val ticket: EcgWindowTicket, val prepareNs: Long?) : JobResult
     class Cancelled(val gatePassed: Boolean, val prepareNs: Long?) : JobResult
 }
+
+/**
+ * Experimental engineering constant: the stitching match distance M = 40 ms,
+ * chosen on the development records, see docs/ecg-event-stitching.md.
+ */
+internal const val ECG_STITCH_MATCH_NS: Long = 40_000_000L
 
 /**
  * One queued unit of work: a claimed window and the generation it belongs to.
@@ -94,6 +109,12 @@ private class Job(val ticket: EcgWindowTicket, private var snapshot: TraceSnapsh
  * down like [close]. A throw inside the preparation is now only a failed
  * window, counted in [EcgAnalysisStats.failed]; it no longer disables the
  * analysis. The session is never affected.
+ *
+ * Every finished window result is settled once in an [EcgEventStitcher] on the
+ * owner thread, which releases boundary-zone events per the frozen protocol in
+ * docs/ecg-event-stitching.md; pending events are discarded on STOP, ERROR, a
+ * new epoch, close and an internal failure, and nothing of an old epoch is
+ * released afterwards.
  */
 class EcgAnalysis internal constructor(
     val channelId: String,
@@ -109,9 +130,20 @@ class EcgAnalysis internal constructor(
     var stats: EcgAnalysisStats = EcgAnalysisStats()
         private set
 
+    /**
+     * Tests only: set before the session starts, called on the owner thread
+     * with the epoch and the non-empty list of events released by one settle.
+     */
+    internal var stitchListener: ((Long, List<StitchedEcgEvent>) -> Unit)? = null
+
     private val bound = AtomicBoolean(false)
     private var monitor: EcgWindowMonitor? = null
     private var lastEpoch: Long? = null
+
+    /** Owner-confined stitcher of the current epoch; null outside a live epoch. */
+    private var stitcher: EcgEventStitcher? = null
+    private var stitchFirstOffsetNs: Long = 0
+    private var stitchWindowCount: Long = 0
 
     private var readyTotal = 0L
     private var rejectedTotal = 0L
@@ -131,6 +163,9 @@ class EcgAnalysis internal constructor(
     private var prepareNsTotal = 0L
     private var prepareNsMax = 0L
     private var windowStepNsMax = 0L
+    private var stitchedEventsTotal = 0L
+    private var stitchSuppressedTotal = 0L
+    private var stitchRecoveredTotal = 0L
 
     private val jobs = ArrayBlockingQueue<Job>(2)
     private val results = ConcurrentLinkedQueue<JobResult>()
@@ -161,6 +196,12 @@ class EcgAnalysis internal constructor(
             bound.set(false)
             throw t
         }
+        // The stitcher grid: same starts as EcgWindowMonitor.dueStart, the
+        // count of k >= 0 whose full window fits inside the recorded coverage.
+        val timeline = engine.plan.channels.first { it.id == channelId }.timeline
+        stitchFirstOffsetNs = timeline.firstOffsetNs
+        val room = timeline.coverageEndNs - timeline.firstOffsetNs - WINDOW_NS
+        stitchWindowCount = if (room < 0) 0 else room / WINDOW_STRIDE_NS + 1
     }
 
     /**
@@ -184,6 +225,13 @@ class EcgAnalysis internal constructor(
                 generation++
                 drainQueueToDropped()
                 lastEpoch = status.epoch
+                // One stitcher per epoch: discard the old one, and create a
+                // fresh one only in a live state.
+                stitcher = null
+                if (status.state != EngineState.STOPPED && status.state != EngineState.ERROR) {
+                    stitcher = EcgEventStitcher(
+                        stitchFirstOffsetNs, stitchWindowCount, ECG_STITCH_MATCH_NS)
+                }
             }
             // 2. Finished worker results, drained by the owner only. A
             //    failure is NOT submitted: the span stays unobserved, which is
@@ -198,15 +246,22 @@ class EcgAnalysis internal constructor(
                         if (submitted is Accepted) {
                             acceptedTotal++
                             ownedDetectionsTotal += submitted.detectionTimesNs.size
-                        } else refusedTotal++
+                            settle(submitted.epoch, submitted.index,
+                                submitted.detectionTimesNs + submitted.outsideTimesNs)
+                        } else {
+                            refusedTotal++
+                            settle(r.ticket.epoch, r.ticket.index, null)
+                        }
                     }
                     is JobResult.GateRejected -> {
                         countPrepareNs(r.prepareNs)
                         if (m.reject(r.ticket) == null) rejectedTotal++ else refusedTotal++
+                        settle(r.ticket.epoch, r.ticket.index, null)
                     }
                     is JobResult.Failure -> {
                         r.prepareNs?.let { countPrepareNs(it); readyTotal++ }
                         failedTotal++
+                        settle(r.ticket.epoch, r.ticket.index, null)
                     }
                     is JobResult.Cancelled -> {
                         r.prepareNs?.let { countPrepareNs(it) }
@@ -219,12 +274,18 @@ class EcgAnalysis internal constructor(
             //    without blocking, a full queue counts queueFull. The owner
             //    keeps no snapshot beyond the queued job itself.
             val claim = m.claim()
-            for (ev in claim.expired) expiredTotal++
+            for (ev in claim.expired) {
+                expiredTotal++
+                settle(ev.epoch, ev.index, null)
+            }
             if (claim.due.isNotEmpty()) {
                 dueTotal += claim.due.size
                 ensureWorker()
                 for (d in claim.due) {
-                    if (!jobs.offer(Job(d.ticket, d.snapshot, generation))) queueFullTotal++
+                    if (!jobs.offer(Job(d.ticket, d.snapshot, generation))) {
+                        queueFullTotal++
+                        settle(d.ticket.epoch, d.ticket.index, null)
+                    }
                 }
             }
             // 4. Timing of the whole step.
@@ -242,6 +303,27 @@ class EcgAnalysis internal constructor(
             disabled = (t.javaClass.simpleName + ": " + (t.message ?: "")).take(160)
             closeInternal()
         }
+    }
+
+    /**
+     * Settles one window index in the stitcher; [times] null means the window
+     * is unobserved. Returns at once when there is no stitcher or when
+     * [epoch] is not the last seen epoch: that is what keeps the result of an
+     * old epoch away from the new stitcher. The stitcher itself ignores a
+     * second outcome of the same index, so nothing is tracked here.
+     */
+    private fun settle(epoch: Long, index: Long, times: List<Long>?) {
+        val st = stitcher ?: return
+        if (epoch != lastEpoch) return
+        val releasedBefore = st.released
+        val suppressedBefore = st.suppressed
+        val recoveredBefore = st.recovered
+        val released = if (times != null)
+            st.settleObserved(index, times) else st.settleUnobserved(index)
+        stitchedEventsTotal += st.released - releasedBefore
+        stitchSuppressedTotal += st.suppressed - suppressedBefore
+        stitchRecoveredTotal += st.recovered - recoveredBefore
+        if (released.isNotEmpty()) stitchListener?.invoke(epoch, released)
     }
 
     /** Owner-confined accounting of one finished preparer call. */
@@ -266,6 +348,9 @@ class EcgAnalysis internal constructor(
         closed = true
         generation++
         drainQueueToDropped()
+        // An internal failure takes this path too: nothing is released of
+        // what is still pending.
+        stitcher = null
         worker?.interrupt()
         // Publish once so dropped jobs of a shutdown are visible in stats.
         publish()
@@ -286,6 +371,8 @@ class EcgAnalysis internal constructor(
             disabledReason = disabled,
             due = dueTotal, prepareNsTotal = prepareNsTotal, prepareNsMax = prepareNsMax,
             windowStepNsMax = windowStepNsMax,
+            stitchedEvents = stitchedEventsTotal, stitchSuppressed = stitchSuppressedTotal,
+            stitchRecovered = stitchRecoveredTotal,
         )
     }
 
@@ -336,14 +423,14 @@ class EcgAnalysis internal constructor(
                                 JobResult.Success(ticket, detector.detect(prepared), prepareNs)
                             } catch (t: Throwable) {
                                 if (closed) return
-                                JobResult.Failure(prepareNs)
+                                JobResult.Failure(ticket, prepareNs)
                             }
                         }
                     }
                 }
             } catch (t: Throwable) {
                 if (closed) return
-                JobResult.Failure(null)
+                JobResult.Failure(job.ticket, null)
             }
             results.add(result)
         }

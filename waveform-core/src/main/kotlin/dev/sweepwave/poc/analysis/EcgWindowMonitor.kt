@@ -114,7 +114,9 @@ sealed interface EcgSubmitResult
  * Detections accepted for this ticket. [detectionTimesNs] is a sorted copy of
  * the submitted times that lie in the owned span, so the caller's list is never
  * kept. [outsideOwned] counts the valid detections dropped because a neighbour
- * window owns that time. An empty [detectionTimesNs] is valid and means
+ * window owns that time, and [outsideTimesNs] is a sorted copy of exactly
+ * those valid times outside the owned span (inside the full window), for the
+ * stitching of boundary zones. An empty [detectionTimesNs] is valid and means
  * "observed, nothing detected".
  */
 class Accepted(
@@ -123,6 +125,7 @@ class Accepted(
     val owned: OwnedSpan,
     val detectionTimesNs: List<Long>,
     val outsideOwned: Int,
+    val outsideTimesNs: List<Long>,
 ) : EcgSubmitResult
 
 /** The submit was refused; see [reason]. */
@@ -333,8 +336,9 @@ internal constructor(
         ticket.state = EcgTicketState.ACCEPTED
         outstanding.remove(ticket)
         val ownedTimes = detectionTimesNs.filter { it in ticket.owned }.sorted()
+        val outsideTimes = detectionTimesNs.filter { it !in ticket.owned }.sorted()
         return Accepted(ticket.epoch, ticket.index, ticket.owned, ownedTimes,
-            detectionTimesNs.size - ownedTimes.size)
+            detectionTimesNs.size - ownedTimes.size, outsideTimes)
     }
 
     /**
