@@ -416,7 +416,7 @@ native\out\parity\host\ecg-parity.exe diff stages16.tsv stages31.tsv
 
 ### Limits
 
-- **Noise gate, unresolved:** it still accepts electrode motion noise (milestone 2). An accepted window is not a clean window.
+- **Noise gate, unresolved:** the motion gate added later fails its own protocol (ecg-signal-quality.md, "Evaluation results"). It accepts fewer windows with electrode motion noise than the milestone 2 gate, but not few enough, and it rejects too many unmixed windows in record 222. An accepted window is not a clean window.
 - **Boundary beats, unresolved:** there is no merge rule, so a beat at an ownership boundary can be counted twice or lost (milestone 3).
 - **Training overlap, unresolved:** records 100, 101 and 103 cannot be treated as held out (milestone 1).
 - **Licence:** research and education only. One training teacher (CARMEN) is under a noncommercial licence. Do not distribute an APK that contains the model.

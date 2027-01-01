@@ -137,3 +137,67 @@ Results with exactly these two constants (percent; "harmless" is the false rejec
 - Preparation time on the desktop host: 3582 windows took 39.1 s before and 41.2 s after in the one pair of bench runs made without other load. That is at most about 0.6 ms per window, single run, Gradle start included. Two more pairs ran beside other jobs and showed no increase. Not measured on the device.
 - A 1 Hz sine is now rejected. Remaining limit: a regular train of narrow pulses that is not an ECG is still accepted.
 - Windows with fewer than three usable beats count as a mismatch, so a very slow rhythm or a long pause is rejected.
+
+## Evaluation results (one run, gate and scorer at de409e5)
+
+**The gate fails the protocol.** It misses G1, G2 and G3. The gate, the limits and the scorer were not changed afterwards.
+
+| Criterion | Limit | New gate | Milestone 2 gate (G4) |
+|---|---|---|---|
+| G1 pooled, harmless unmixed windows | at most 5% | 4.99% (110 of 2206), pass | 0.54% |
+| G1 worst record | at most 15% | 27.8% (record 222, 65 of 234), **fail** | 2.0% (219) |
+| G2 at -6 dB | at least 90% | 99.9%, pass | 90.9% |
+| G2 at 0 dB | at least 90% | 98.0%, pass | 54.2% |
+| G2 at 6 dB | at least 70% | 66.7%, **fail** | 7.2% |
+| G3 unmixed, 24, 18 dB | false and missed at most 5% | pass | 18 dB fails (5.6% false) |
+| G3 at 12, 6, 0 dB | the same | 9.9%, 21.2%, 19.4% false, **fail** | 11.3%, 30.0%, 64.6% false |
+| G3 at -6 dB | the same | 1 window accepted, too few | 94.2% false |
+
+- All ten em cells exist at every level. The 0 dB level has exactly 30 accepted windows, so it is judged, on little data.
+- By the other reading of G1, the share of all unmixed windows, the gate also fails: 9.4% pooled and 33.7% in record 222.
+- What it gains: fewer noisy windows accepted than with the milestone 2 gate at every em level. What it costs: 9.4% of unmixed windows instead of 0.5%, mostly in records 222, 200, 106 and 213.
+- An accepted window is therefore no evidence of a clean signal. At 12 dB and below, accepted windows still hold many false events.
+
+Percent, all ten evaluation records pooled. Pairs are milestone 2 gate, new gate; triples start with the errors without any gate. FP and FN are relative to the annotated beats.
+
+| Noise, level | Windows | Rejected | Harmful rejected | Harmless rejected | Accepted | FP | FN |
+|---|---|---|---|---|---|---|---|
+| unmixed | 3000 | 0.5, 9.4 | 0.3, 21.7 | 0.5, 5.0 | 2986, 2718 | 2.7, 2.7, 2.1 | 4.2, 4.2, 3.5 |
+| em 24 dB | 1490 | 0.7, 9.1 | 0.0, 18.9 | 0.9, 5.7 | 1480, 1355 | 4.2, 4.2, 3.4 | 2.3, 2.3, 2.1 |
+| em 18 dB | 1490 | 0.9, 10.5 | 0.7, 18.0 | 1.1, 7.4 | 1476, 1333 | 5.6, 5.6, 4.8 | 1.5, 1.5, 1.3 |
+| em 12 dB | 1490 | 1.3, 23.8 | 1.4, 30.7 | 1.3, 18.5 | 1470, 1136 | 11.3, 11.3, 9.9 | 0.9, 0.9, 0.9 |
+| em 6 dB | 1490 | 7.2, 66.7 | 5.9, 73.9 | 9.8, 52.0 | 1383, 496 | 29.2, 29.9, 21.2 | 0.8, 0.8, 0.5 |
+| em 0 dB | 1490 | 54.2, 98.0 | 54.3, 98.8 | 52.7, 90.4 | 683, 30 | 67.3, 64.6, 19.4 | 5.1, 5.4, 1.3 |
+| em -6 dB | 1490 | 90.9, 99.9 | 91.0, 99.9 | 81.8, 100.0 | 135, 1 | 101.2, 94.2, 171.4 | 23.2, 21.1, 14.3 |
+| bw 24 dB | 1490 | 4.0, 12.1 | 2.0, 25.3 | 4.6, 8.8 | 1430, 1309 | 2.6, 2.7, 2.2 | 2.9, 3.0, 2.2 |
+| bw 18 dB | 1490 | 14.6, 22.0 | 12.3, 36.2 | 15.2, 18.4 | 1272, 1162 | 2.8, 2.7, 2.1 | 2.3, 2.6, 1.7 |
+| bw 12 dB | 1490 | 54.9, 60.0 | 51.3, 65.9 | 56.0, 58.2 | 672, 596 | 3.9, 3.9, 2.9 | 1.3, 2.1, 1.3 |
+| bw 6 dB | 1341 | 84.7, 87.1 | 87.1, 91.6 | 83.5, 84.8 | 205, 173 | 7.4, 5.6, 3.7 | 1.1, 1.6, 1.3 |
+| bw 0 dB | 149 | 82.6, 90.6 | 87.3, 96.1 | 72.3, 78.7 | 26, 14 | 19.8, 11.9, 8.4 | 5.6, 0.5, 0.0 |
+| ma 24 dB | 1490 | 0.6, 8.8 | 0.0, 21.9 | 0.8, 4.7 | 1481, 1359 | 3.3, 3.3, 2.8 | 2.9, 2.9, 2.1 |
+| ma 18 dB | 1490 | 1.3, 9.6 | 0.5, 19.6 | 1.6, 5.8 | 1471, 1347 | 4.4, 4.4, 3.9 | 2.6, 2.6, 2.0 |
+| ma 12 dB | 1490 | 15.8, 28.5 | 14.7, 37.9 | 16.5, 22.7 | 1254, 1065 | 7.3, 7.4, 6.3 | 2.0, 2.3, 1.6 |
+| ma 6 dB | 1490 | 55.6, 76.2 | 60.1, 85.3 | 47.4, 59.9 | 662, 355 | 18.9, 15.3, 8.2 | 4.6, 3.9, 1.7 |
+| ma 0 dB | 1490 | 88.5, 95.6 | 91.3, 98.5 | 63.6, 70.8 | 172, 65 | 41.0, 24.4, 5.1 | 20.1, 13.4, 0.8 |
+| ma -6 dB | 1192 | 97.9, 99.2 | 98.7, 99.7 | 79.2, 89.6 | 25, 9 | 48.4, 22.5, 8.2 | 47.3, 17.8, 6.8 |
+
+bw and ma are reported only. Missing cells, because a sample does not fit 16 bits: bw -6 dB for all ten records, bw 0 dB for all except 222, bw 6 dB for 213; ma -6 dB for 123 and 213.
+
+New gate by record, em noise, percent (pairs are FP, FN in accepted windows):
+
+| Record | Harmless unmixed rejected | All unmixed rejected | Unmixed | 12 dB | 6 dB rejected | 6 dB |
+|---|---|---|---|---|---|---|
+| 106 | 2.1 (4 of 188) | 11.0 | 3.2, 7.0 | 5.4, 1.1 | 58.4 | 14.0, 0.7 |
+| 109 | 4.4 (11 of 248) | 4.7 | 2.0, 0.5 | 11.9, 0.1 | 83.9 | 19.7, 0.5 |
+| 114 | 0.8 (2 of 256) | 0.7 | 2.4, 0.7 | 28.3, 0.1 | 51.0 | 61.8, 0.5 |
+| 119 | 0.0 (0 of 133) | 0.0 | 2.8, 12.4 | 10.3, 0.9 | 64.4 | 12.4, 0.0 |
+| 123 | 0.0 (0 of 297) | 0.0 | 0.1, 0.1 | 15.8, 0.2 | 63.1 | 52.2, 0.0 |
+| 200 | 5.9 (3 of 51) | 31.3 | 5.4, 16.4 | 13.8, 6.9 | 69.8 | 10.2, 3.3 |
+| 213 | 6.2 (16 of 257) | 9.0 | 1.1, 0.2 | 1.3, 0.0 | 85.9 | 1.7, 0.0 |
+| 219 | 2.0 (5 of 244) | 2.3 | 2.7, 0.4 | 10.2, 0.0 | 52.3 | 21.0, 0.0 |
+| 222 | 27.8 (65 of 234) | 33.7 | 2.7, 0.7 | 8.6, 0.2 | 84.6 | 21.6, 0.0 |
+| 234 | 1.3 (4 of 298) | 1.3 | 0.1, 0.0 | 1.3, 0.0 | 53.7 | 3.6, 0.0 |
+
+- Records 100, 101 and 103 (development) with the committed gate accept 300, 298 and 299 of 300 unmixed windows, the same as the milestone 2 gate.
+- Noise windows are shared between records and overlap, so these rates have less support than the window counts suggest.
+- Not measured on the device. Model training overlap with MIT-BIH is unresolved.
