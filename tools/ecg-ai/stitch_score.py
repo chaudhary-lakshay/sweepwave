@@ -799,7 +799,8 @@ def score(mix_dir, scored_path, ecg_dir, ms, out_json) -> dict:
         "sha256": {"manifest": od.sha256_file(manifest_path),
                    "scored": od.sha256_file(scored_path)},
         "entries": entries_out,
-        "records": pool_bucket(records_pool),
+        "records": {rec: pool_bucket(levels)
+                    for rec, levels in records_pool.items()},
         "pooled": pool_bucket(level_pool),
     }
     out_json.write_text(json.dumps(report, indent=2) + "\n",

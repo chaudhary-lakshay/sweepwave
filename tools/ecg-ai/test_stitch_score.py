@@ -583,6 +583,153 @@ class TestScoring(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# score: end to end over a small temporary folder
+# ---------------------------------------------------------------------------
+
+def atr_bytes(samples):
+    """SKIP to the first sample, then beat words with SKIP jumps (as in
+    the gate_score test builder)."""
+    words = []
+    prev = None
+    for s in samples:
+        if prev is None:
+            words.append(59 << 10)
+            words.append((s >> 16) & 0xFFFF)
+            words.append(s & 0xFFFF)
+        else:
+            d = s - prev
+            words.append(59 << 10)
+            words.append((d >> 16) & 0xFFFF)
+            words.append(d & 0xFFFF)
+        words.append(1 << 10)  # beat at the current time (value 0)
+        prev = s
+    words.append(0)
+    return b"".join(w.to_bytes(2, "little") for w in words)
+
+
+class TestScoreEndToEnd(unittest.TestCase):
+    def test_score_end_to_end(self):
+        # Two records ("100", "101"), two levels (12.0, 6.0), two M
+        # (50 and 15). Every entry has the same session: windows
+        # [7990] and [8010] at boundary B = 8000 and one annotated beat
+        # at 8000 ms (2880 samples at 360 Hz, offset_s 0). By hand, per
+        # entry: M = 50 pairs (7990, 8010) with d = 20: one duplicate,
+        # fixed (8010 suppressed, 7990 released AGREED 20 and matched);
+        # plain has false 1 (8010, within 300 of B), missed 0; stitched
+        # all zero; agreed_ms {"20": 1}. M = 15: d = 20 > M, no pairing,
+        # the duplicate is counted but not fixed; both events are
+        # released NOT_AGREED, 7990 wins the greedy match, so stitched
+        # has false 1 (8010, within 300) and agreed_ms is empty.
+        # s1 and s5 are zero everywhere and exposure 0 (a single beat).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mix = root / "mix"
+            mix.mkdir()
+            ecg = root / "ecg"
+            ecg.mkdir()
+            beat = atr_bytes([2880])
+            (ecg / "100.atr").write_bytes(beat)
+            (ecg / "101.atr").write_bytes(beat)
+            entries = [
+                {"id": "A", "record": "100", "snr_db": 12.0,
+                 "offset_s": 0.0},
+                {"id": "A2", "record": "100", "snr_db": 12.0,
+                 "offset_s": 0.0},
+                {"id": "B", "record": "100", "snr_db": 6.0,
+                 "offset_s": 0.0},
+                {"id": "C", "record": "101", "snr_db": 12.0,
+                 "offset_s": 0.0},
+                {"id": "D", "record": "101", "snr_db": 6.0,
+                 "offset_s": 0.0},
+            ]
+            (mix / "manifest.json").write_text(
+                json.dumps({"entries": entries}), encoding="utf-8")
+            # Event times in the scored JSON are seconds RELATIVE TO THE
+            # WINDOW START (load_sessions adds the window start), so the
+            # second window (start 6 s) holds its 8010 ms event as 2.01.
+            windows = {"windows": []}
+            for e in entries:
+                windows["windows"].append(
+                    {"id": e["id"], "start_ns": 0, "result": "ACCEPTED",
+                     "events": [7.99]})
+                windows["windows"].append(
+                    {"id": e["id"], "start_ns": 6000000000,
+                     "result": "ACCEPTED", "events": [2.01]})
+            scored = write_scored(tmp, windows, "scored.json")
+            report = ss.score(mix, scored, ecg, [50, 15],
+                              root / "report.json")
+            recs = report["records"]
+            pooled = report["pooled"]
+            self.assertEqual(sorted(recs), ["100", "101"])
+            self.assertEqual(sorted(recs["100"]), ["12.0", "6.0"])
+            self.assertEqual(sorted(pooled), ["12.0", "6.0"])
+
+            # records["100"]["12.0"] pools A and A2 at every M.
+            for mkey, per_entry in (("50", {"duplicates": {"total": 2,
+                                                            "fixed": 2},
+                                            "agreed_ms": {"20": 2},
+                                            "plain_false": 2,
+                                            "stitched_false": 0}),
+                                    ("15", {"duplicates": {"total": 2,
+                                                           "fixed": 0},
+                                            "agreed_ms": {},
+                                            "plain_false": 2,
+                                            "stitched_false": 2})):
+                b = recs["100"]["12.0"][mkey]
+                self.assertEqual(b["duplicates"], per_entry["duplicates"])
+                self.assertEqual(b["agreed_ms"], per_entry["agreed_ms"])
+                self.assertEqual(b["plain"]["false"], per_entry["plain_false"])
+                self.assertEqual(
+                    b["plain"]["false_within_300"], per_entry["plain_false"])
+                self.assertEqual(b["plain"]["missed"], 0)
+                self.assertEqual(b["plain"]["missed_within_300"], 0)
+                self.assertEqual(b["stitched"]["false"],
+                                 per_entry["stitched_false"])
+                self.assertEqual(b["stitched"]["missed"], 0)
+                self.assertEqual(b["harmed"], 0)
+                self.assertEqual(b["exposure"], {"lt_m": 0, "lt_300": 0})
+                self.assertEqual(b["s1_prompt"], 0)
+                self.assertEqual(b["s1_late"], 0)
+                self.assertEqual(b["s5_prompt"], 0)
+                self.assertEqual(b["s5_late"], 0)
+
+            # One entry per remaining record/level bucket at M = 50.
+            for rec in ("100", "101"):
+                for lv in ("12.0", "6.0"):
+                    if rec == "100" and lv == "12.0":
+                        continue
+                    b = recs[rec][lv]["50"]
+                    self.assertEqual(b["duplicates"],
+                                     {"total": 1, "fixed": 1})
+                    self.assertEqual(b["agreed_ms"], {"20": 1})
+                    self.assertEqual(b["plain"]["false"], 1)
+                    self.assertEqual(b["stitched"]["false"], 0)
+
+            # pooled["12.0"] pools A, A2 and C; pooled["6.0"] pools B
+            # and D.
+            b = pooled["12.0"]["50"]
+            self.assertEqual(b["duplicates"], {"total": 3, "fixed": 3})
+            self.assertEqual(b["agreed_ms"], {"20": 3})
+            self.assertEqual(b["plain"]["false"], 3)
+            self.assertEqual(b["stitched"]["false"], 0)
+            b = pooled["6.0"]["50"]
+            self.assertEqual(b["duplicates"], {"total": 2, "fixed": 2})
+            self.assertEqual(b["agreed_ms"], {"20": 2})
+            self.assertEqual(b["plain"]["false"], 2)
+            self.assertEqual(b["stitched"]["false"], 0)
+            b = pooled["12.0"]["15"]
+            self.assertEqual(b["duplicates"], {"total": 3, "fixed": 0})
+            self.assertEqual(b["agreed_ms"], {})
+            self.assertEqual(b["plain"]["false"], 3)
+            self.assertEqual(b["stitched"]["false"], 3)
+            b = pooled["6.0"]["15"]
+            self.assertEqual(b["duplicates"], {"total": 2, "fixed": 0})
+            self.assertEqual(b["agreed_ms"], {})
+            self.assertEqual(b["plain"]["false"], 2)
+            self.assertEqual(b["stitched"]["false"], 2)
+
+
+# ---------------------------------------------------------------------------
 # compare
 # ---------------------------------------------------------------------------
 
