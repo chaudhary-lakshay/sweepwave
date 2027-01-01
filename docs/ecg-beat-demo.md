@@ -63,6 +63,49 @@ Limits, on the primary records, pooled:
 
 If B2 or B3 fails, it is reported as failed and the screen text says so.
 
+## Results of part 1 (added after the run; nothing above was changed)
+
+Code 9602a1b, one scoring run. 6600 windows, 6098 analysed, 502 refused by the gate (468 MOTION, 33 BASELINE_UNSTABLE, 1 NOISY).
+
+| Limit | Result | |
+|---|---|---|
+| B1 | 0 differences in 6600 rate rows and 22 record rows, and on both demo strips | pass |
+| B2 | 17 of 17,762 measured intervals are wrong: 10 skipped beat, 7 false QRS (0.10%) | pass |
+| B3 | 95th percentile of the rate error 5.036 per minute, limit 5 | **fail** |
+
+B3 is missed by less than 1%, but it is missed. The screen says that the accuracy check of the rate failed.
+
+| | Primary (12) | Overlap (10) |
+|---|---|---|
+| Measured intervals | 17762 | 12549 |
+| Skipped beat / false QRS | 10 / 7 (0.10%) | 77 / 1 (0.62%) |
+| Interval error, median / 95% / largest, absolute | 2.3 / 10.4 / 74.9 ms | 2.1 / 11.2 / 94.3 ms |
+| Windows with a rate, of analysed / of all | 84.4% / 77.2% | 73.2% / 68.4% |
+| No rate: TOO_FEW / LOW_COVERAGE | 256 / 257 | 468 / 284 |
+| Rate error, median / 95% / largest, absolute, per minute | 0.13 / 5.04 / 27.1 | 0.12 / 6.24 / 28.7 |
+| The same over the same beats | 0.04 / 0.22 / 1.7 | 0.03 / 0.22 / 1.8 |
+
+- Where the rate has a value, its beats are timed well (0.2 per minute over the same beats). So the large errors come from the intervals without a value, not from wrong times: what is left does not represent the 6 s. They are in records with irregular rhythm (200, 214, 222, 228, 232, 233), and the mean error is negative, which fits short intervals being lost more often. That cause was not measured. The worst case is 27 per minute too low (record 200, window 152).
+- So the rate of a window with early beats can be clearly too low although it looks valid. The covered time on the screen is only a weak sign of this.
+- Record 233 alone gives 77 of the 78 wrong intervals of the overlap set: skipped beats, 6.2% of its intervals.
+- Record 232 (long pauses) has a rate in 58 of 290 analysed windows, record 200 in 80 of 206.
+- Timing change, model against annotation over the same pairs: within 6 ms in every record, for values from 15 to 292 ms. It describes the pairs that were measured, not the whole rhythm.
+
+Device (24AC00052B6A, build 22978d2, model MGQ300, 60 Hz):
+
+| Check | Result |
+|---|---|
+| Files of the app against Python on the same device regions | 0 differences in 4 runs |
+| Window results | 6 ANALYSED, 3 REJECTED on strip A in every run; none LATE or FAILED (D1) |
+| 95th percentile of the draw time | 3.3 ms with annotations, 1.8 ms without; limit 8 ms (D2) |
+| Long frame intervals | on 92 of 7071 (1.30%), off 85 of 7081 (1.20%); limit 1 point more (D3) |
+| Codec opens with analysis off | 0 (D4) |
+| Scripted touch | 8 of 8 steps on strip A, 7 of 7 on strip B; the view stays 1122 px high |
+
+- The two text lines use the space reserved for the text of a selected beat and are hidden while a beat is selected.
+- After the refused windows of strip A the rate is shown as not analysed, and after Restart as not analysed PENDING. Staleness after 12 s is tested in the JVM only: on these strips a newer window always settles first.
+- On strip A the rates equal the desktop ones; the timing change differs by 0.06 ms (known parity difference).
+
 # Part 2: VPC-like candidates
 
 ## What the model gives
