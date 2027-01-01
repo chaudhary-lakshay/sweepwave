@@ -1,6 +1,6 @@
 # Independent QRS detector as an offline comparator: audit and frozen protocol
 
-Status: frozen by the commit that adds this file, before any detector or scorer code exists. Results are added later in their own section. No rule, record or limit changes after that.
+Status: frozen in commit 3fde8d8, before any detector or scorer code existed. The choice on development records and the held-out results were added later in their own sections; no rule, record or limit was changed. Result: all limits passed. The detector is still an offline tool only and is not switched on anywhere.
 
 Offline research tool only. It reads prerecorded public ECG and writes files. Nothing here is shown in the app, counted, or switched on. Default APKs and the annotation demo stay as they are, whatever the result. Not for diagnosis.
 
@@ -131,3 +131,98 @@ Code 432d0f7, 22 development records, 6098 accepted windows, 45,266 counted beat
 - By the rule, **configuration 1** is chosen: squared energy, 8 to 20 Hz, b = 0.04. There was no second round. The qrs_detect.py default is now 1.
 - The reviewer's separate program gives the same counts for all 22 records and the three methods.
 - These values are for choosing only. The same records led to this work, so they are no evidence that the detector works on others.
+
+# Held-out results (added after the run; no rule or limit was changed)
+
+Detector and configuration 2228be2, one run. The hashes of the event files were written down before scoring. **All limits Q1 to Q10 passed.** Read the weak points below before using this for anything.
+
+| Limit | Result | |
+|---|---|---|
+| Q1 | sensitivity 0.9993 (23,839 of 23,855), PPV 0.9996 (9 false of 23,848); limit 0.990 | pass |
+| Q2 | V sensitivity 0.9962 (1829 of 1836), lowest record 203 with 0.979; limits 0.950 and 0.80 | pass |
+| Q3 | lowest record 203: sensitivity 0.9940, PPV 0.9966; limit 0.95 | pass |
+| Q4 | lower ends 0.9980 and 0.9989; limit 0.975 | pass |
+| Q5 | sensitivity 0.9993 against 0.9774, PPV 0.9996 against 0.9996 | pass |
+| Q6 | 95% of the time errors within 2.6 ms; limit 50 ms. This hides the V beats, see below | pass |
+| Q7 | LUDB 239 of 239 beats, no false event, 95% of the errors within 34 ms; limits 0.980 and 40 ms | pass |
+| Q8 | em 12 dB: sensitivity 0.9992, PPV 0.9624; limit 0.950. Worse PPV than the model, see below | pass |
+| Q9 | 0.62 ms median, 0.93 ms 95th percentile, 2.4 ms longest per window, 3981 windows; limit 20 ms | pass |
+| Q10 | second run byte for byte the same; the reviewer's program: 0 differing counts in all records, methods and noise levels, LUDB too | pass |
+
+| | Primary: detector | Primary: model, merged | Primary: model, raw | Secondary: detector | Secondary: model, merged |
+|---|---|---|---|---|---|
+| Sensitivity | 0.9993 | 0.9774 | 0.9774 | 0.9999 | 0.9818 |
+| 95% interval | 0.9980 to 1.0000 | 0.9526 to 0.9935 | 0.9526 to 0.9935 | 0.9997 to 1.0000 | 0.9534 to 0.9993 |
+| PPV | 0.9996 | 0.9996 | 0.9747 | 0.9994 | 0.9995 |
+| 95% interval | 0.9989 to 1.0000 | 0.9990 to 1.0000 | 0.9585 to 0.9881 | 0.9989 to 1.0000 | 0.9991 to 1.0000 |
+| False events per hour | 1.9 | 1.9 | 126.3 | 2.6 | 2.1 |
+| V sensitivity | 0.9962 (1829 of 1836) | 0.7097 (1303 of 1836) | 0.7097 (1303 of 1836) | 0.9990 (974 of 975) | 0.8349 (814 of 975) |
+| N sensitivity | 0.9997 | 0.9997 | 0.9997 | 1.0000 | 1.0000 |
+| Fusion sensitivity | 1.0000 (30 beats) | 1.0000 (30 beats) | 1.0000 (30 beats) | 1.0000 (338 beats) | 0.9941 (338 beats) |
+| Coverage of all beats, refused windows too | 0.9531 | 0.9322 | 0.9322 | 0.9524 | 0.9352 |
+| Coverage of V beats, refused windows too | 0.8336 | 0.5939 | 0.5939 | 0.8743 | 0.7307 |
+| Time error, N: median / 95% absolute, ms | -0.3 / 2.2 | 0.0 / 12.3 | 0.0 / 12.3 | -0.1 / 2.2 | 0.3 / 7.2 |
+| Time error, V: median / 95% absolute, ms | 0.3 / 75.8 | -3.2 / 36.0 | -3.0 / 29.8 | 86.1 / 93.6 | 0.4 / 51.0 |
+| Largest time error, ms | 120.0 | 138.2 | 138.2 | 116.2 | 79.1 |
+| With a 50 ms limit: sensitivity / PPV | 0.9810 / 0.9813 | 0.9757 / 0.9979 | 0.9762 / 0.9735 | 0.9171 / 0.9166 | 0.9771 / 0.9946 |
+
+Against the merged model events, beats in analysed windows of the primary records:
+
+| | Both | Detector only | Model only | None |
+|---|---|---|---|---|
+| All | 23307 | 532 | 8 | 8 |
+| V | 1300 | 529 | 3 | 4 |
+
+So of the 533 V beats that the model misses there, the detector finds 529. Six of its 9 false events are more than 150 ms from every model event.
+
+| Record | Windows analysed | Found, all | Found, V | V found by the model | False: detector / model | 95% time error, ms | PPV at 12 dB, %: detector / model |
+|---|---|---|---|---|---|---|---|
+| 101 (sec.) | 298 of 300 | 1846 of 1846 | 0 of 0 | 0 | 2 / 1 | 2 | 83.5 / 89.4 |
+| 106 | 267 of 300 | 1782 of 1782 | 409 of 409 | 284 | 0 / 0 | 2 | 93.8 / 98.8 |
+| 109 | 286 of 300 | 2398 of 2398 | 37 of 37 | 25 | 0 / 0 | 49 | 100.0 / 100.0 |
+| 114 | 298 of 300 | 1860 of 1860 | 43 of 43 | 30 | 0 / 0 | 2 | 89.2 / 86.9 |
+| 116 (sec.) | 289 of 300 | 2316 of 2316 | 108 of 108 | 104 | 0 / 0 | 2 | 97.8 / 99.7 |
+| 118 (sec.) | 297 of 300 | 2245 of 2245 | 15 of 15 | 13 | 0 / 0 | 2 | 97.2 / 99.9 |
+| 119 | 300 of 300 | 1981 of 1981 | 443 of 443 | 198 | 0 / 0 | 75 | 90.7 / 97.8 |
+| 203 | 242 of 300 | 2318 of 2332 | 280 of 286 | 198 | 8 / 6 | 36 | 97.9 / 99.1 |
+| 205 | 295 of 300 | 2585 of 2586 | 32 of 32 | 12 | 0 / 0 | 2 | 99.9 / 99.9 |
+| 208 (sec.) | 267 of 300 | 2622 of 2623 | 851 of 852 | 697 | 3 / 3 | 91 | 99.0 / 99.9 |
+| 209 | 300 of 300 | 2997 of 2997 | 1 of 1 | 0 | 0 / 3 | 2 | 100.0 / 99.8 |
+| 215 | 300 of 300 | 3353 of 3353 | 164 of 164 | 153 | 0 / 0 | 2 | 100.0 / 100.0 |
+| 220 | 300 of 300 | 2041 of 2041 | 0 of 0 | 0 | 0 / 0 | 2 | 90.1 / 96.9 |
+| 223 | 292 of 300 | 2524 of 2525 | 420 of 421 | 403 | 1 / 0 | 2 | 99.2 / 100.0 |
+
+Motion noise (em), primary records, accepted windows, 15 minutes per record, another time range than above:
+
+| | Detector: sensitivity | PPV | False per hour | Model, merged: sensitivity | PPV | False per hour |
+|---|---|---|---|---|---|---|
+| 12 dB | 0.9992 | 0.9624 | 190.1 | 0.9929 | 0.9795 | 101.4 |
+| 6 dB | 0.9985 | 0.8975 | 529.4 | 0.9921 | 0.9323 | 334.6 |
+
+LUDB: 37 of 41 records analysed. All 239 events lie between the annotated onset and offset. The model has the same counts there, and a smaller time error (95% within 18.0 ms).
+
+## Weak points
+
+- **The event time of V beats is loose.** 95% of the V errors are within 76 ms in the primary and 94 ms in the secondary records. In the secondary records the median is +86 ms: in records 208 and 119 (median +87 and +72 ms) the detector seems to mark another deflection of the same beat than the annotators do. Q6 did not show this, because 92% of the beats are N. With a 50 ms limit the detector is worse than the merged model events in the secondary records. So an interval to or from a V beat would be wrong by this much. The events are good for "a QRS is here", not for timing of V beats.
+- **Motion noise gives more false events than the model has.** At 12 dB 190 against 101 per hour, and a PPV below 0.90 in records 101 (0.835, model 0.894) and 114 (0.892, model 0.869) and just above it in 119 and 220 (model 0.98 and 0.97). At 6 dB the pooled PPV is 0.898. Q8 is pooled and has no comparison with the model, so it did not show this. The failed motion gate lets these windows through.
+- **Refused windows stay empty.** 17% of the V beats of the primary records are in windows without any output or are missed; 5% of all beats.
+- The held-out records are not fully blind (section Data): known to us from model scores, and detectors of this kind were developed on this database by others. LUDB is clean but small, and has no labelled V beats in this count.
+- One lead, adults, two databases. Runtime is Python on a desktop; nothing was measured on the tablet and no Android code exists.
+- The reviewer's program repeats the counts, not the time errors or the bootstrap.
+
+## What happened during the run
+
+The scorer stopped on LUDB before any LUDB result, on a record whose only window is refused (empty class file). Fixed in eb916c6 with a test; the detector was not touched and the unmixed MIT-BIH score file stayed byte for byte the same.
+
+## Decision
+
+The detector meets its limits as an **offline comparator**. It is not used by the app, the annotation demo or any count. VPC-like highlighting stays disabled: these events have no onset, offset or class, so they make no region eligible.
+
+A next step, if wanted, needs its own protocol. It should set limits for V beat timing and for noise per record against the model. The records used here have now been seen.
+
+| File | SHA256 |
+|---|---|
+| events, unmixed | 96b77096c5f485b9a1431353d738674844a68f8ae25d3f858cda80d4a5de180e |
+| events, em 12 dB | eee1daa7f3ec6c6a76966fa93fed446636d061db06172d3fe7181b20da7f0f6c |
+| events, em 6 dB | fe41279ec4ce72ba368a9b57cb6c8bc9c3018df6a4051c28d93498aa69c70aa7 |
+| events, LUDB | 0b69fd447026cb9c4842ddcdadfb873afc8c6f6ec44d2cd2333637bd7b7ff039 |
