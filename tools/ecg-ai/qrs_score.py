@@ -113,7 +113,7 @@ def read_cls(classes_dir, rid, n_accepted):
         raise VerificationError(
             f"{p.name} size {len(raw)} != {n_accepted} accepted windows "
             f"x {WINDOW} bytes")
-    if max(raw) > len(od.FRAME_CLASSES) - 1:
+    if raw and max(raw) > len(od.FRAME_CLASSES) - 1:
         raise VerificationError(f"{p.name} has a class byte above 3")
     return raw
 

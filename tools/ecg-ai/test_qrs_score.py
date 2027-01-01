@@ -139,6 +139,12 @@ class TestMethods(unittest.TestCase):
             with self.assertRaises(VerificationError):
                 qs.read_cls(d, "mitbih106", 1)  # class byte above 3
 
+    def test_record_without_accepted_window(self):
+        # Its class file is empty: no events, no counted beats, not a crash.
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "ludb10.cls").write_bytes(b"")
+            self.assertEqual(qs.read_cls(d, "ludb10", 0), b"")
+
     def test_qrs_runs_matches_qrs_event_times(self):
         # qrs_runs (used by both model methods) and od.qrs_event_times
         # (array input) describe the same runs: centre (first + last) /
