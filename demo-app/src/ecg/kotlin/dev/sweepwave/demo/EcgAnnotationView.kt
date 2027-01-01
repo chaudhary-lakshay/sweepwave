@@ -74,6 +74,8 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     private var cycles: SweepCycles? = null
     private var cyclesKey: Viewport? = null
 
+    init { setBackgroundColor(Color.WHITE) } // The theme is dark and all colours here are made for white.
+
     private fun fillPaint(color: Int): Paint { fillOnly.color = color; return fillOnly }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.action == MotionEvent.ACTION_UP) {
@@ -85,7 +87,7 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     override fun onDraw(canvas: Canvas) {
         val t0 = System.nanoTime()
         try { drawBody(canvas) } finally {
-            if (measuring) { if (drawCount < drawNs.size) drawNs[drawCount] = System.nanoTime() - t0 else drawOverflow++ }
+            if (measuring) { if (drawCount < drawNs.size) drawNs[drawCount++] = System.nanoTime() - t0 else drawOverflow++ }
         }
     }
 
@@ -94,8 +96,8 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
         val w = width; val h = height
         if (w < 24 || h < 40) return
         // Row layout; identical with annotations on and off.
-        val traceH = (h * 0.52f).toInt().coerceAtLeast(1)
-        val rowH = ((h - traceH) / 5f).toInt().coerceAtLeast(1)
+        val traceH = (h * 0.6f).toInt().coerceAtLeast(1)
+        val rowH = ((h - traceH) / 4f).toInt().coerceAtLeast(1)
         val traceTop = rowH; val traceBot = traceTop + traceH
         val refTop = traceBot + rowH; val refBot = refTop + rowH
         val vp = try {
@@ -122,6 +124,10 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
         if (s.reference.isNotEmpty()) drawReferenceRow(canvas, s, vp, watermark, refTop, refBot)
         drawAxis(canvas, vp, watermark, s.endNs, refBot)
         canvas.restore()
+        if (shown.coverage.isNotEmpty()) { // Outside the erase clip, so that the row names stay readable.
+            canvas.drawText(if (s.reference.isEmpty()) "model output (no reference, not validated)" else "model output", 4f, traceBot + textPaint.textSize, textPaint)
+            if (s.reference.isNotEmpty()) canvas.drawText("reference (LUDB)", 4f, refTop + textPaint.textSize, textPaint)
+        }
     }
 
     private fun drawCoverage(canvas: Canvas, vp: Viewport, watermark: Long, top: Int, bot: Int) {
@@ -190,7 +196,6 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun drawReferenceRow(canvas: Canvas, s: DemoStrip, vp: Viewport, watermark: Long, top: Int, bot: Int) {
-        canvas.drawText("reference (LUDB)", 4f, top + textPaint.textSize, textPaint)
         if (shown.coverage.isEmpty()) return // Annotations off.
         for (rw in s.reference) {
             for (sp in StripGeometry.spans(vp, watermark, rw.onsetNs, rw.offsetNs)) {
@@ -207,7 +212,8 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
         val l = maxOf(0.0, x0)
         val r = maxOf(l + 1.0, x1).coerceAtMost(width.toDouble())
         if (r <= l) return
-        val tf = top.toFloat(); val bf = bot.toFloat()
+        val tf = top + textPaint.textSize * 1.4f // Room for the row name.
+        val bf = bot - 3f
         boxPaint.strokeWidth = if (uncertain || !thin) 3f else 1.5f
         boxPaint.color = waveColors.getValue(wave)
         boxPaint.pathEffect = if (uncertain) dash else null
@@ -219,7 +225,9 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
         canvas.drawPath(path, boxPaint)
         val letter = wave.name + if (uncertain) "?" else ""
         val tw = textPaint.measureText(letter)
-        canvas.drawText(letter, (((l + r) / 2.0).toFloat() - tw / 2f).coerceAtLeast(l.toFloat()), (tf + bf) / 2f + 4f, textPaint)
+        // One height per wave, because a name can be wider than its box and reach the next one.
+        val y = tf + (bf - tf) * (wave.ordinal + 1) / (Wave.entries.size + 1) + textPaint.textSize / 3f
+        canvas.drawText(letter, (((l + r) / 2.0).toFloat() - tw / 2f).coerceIn(0f, maxOf(0f, width - tw)), y, textPaint)
     }
 
     private fun drawAxis(canvas: Canvas, vp: Viewport, watermark: Long, endNs: Long, top: Int) {
