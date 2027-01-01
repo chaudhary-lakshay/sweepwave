@@ -1,6 +1,6 @@
 # Experimental ECG interval measurement demo: design and frozen protocol
 
-Status: design. No interval has been computed on any record yet. Rules, matching, metrics and limits below are not changed after an interval result is seen.
+Status: design. No interval has been computed on any record yet. Rules, matching, metrics and limits below are not changed after an interval result is seen. One marked section, "Clarifications added after the freeze", was added later, also before any interval was computed.
 
 What was already known when this was written: the boundary scores on LUDB (docs/ecg-annotation-demo.md) and the pictures of both demo strips. So the rules are fixed before the interval scores, but not blind to the model. One case was known: on strip B the model draws a 2 ms P region beside a real P.
 
@@ -57,6 +57,32 @@ There is no check of the value itself. A wrong region gives a wrong value, and n
 They come only from the annotators' marks of LUDB, and only for LUDB (strip B and the scoring). They go through the same rules 2 and 4 to 9 with the whole annotated range as one span. Onset and offset are paired per peak mark: the bracket directly before the peak and the one directly after it. Separate sorted lists are not zipped, because one missing bracket would shift all later waves. A wave with only one of its two marks counts as cut; the missing end is set to the peak. On screen they are in their own column, named "reference (LUDB)". Model values never use them. Strip A has beat marks only, no wave ends, so it shows "no reference".
 
 A model beat and a reference beat are the same beat when their QRS regions overlap in time and neither overlaps another one. There is no tolerance. Otherwise the beat is unmatched and no reference value is shown beside it. Only the QRS is matched. If the model used a P or T that does not overlap the P or T of the reference, the value keeps its error in the results, and such cases are also counted. The same holds for centre to centre when the next QRS of the model is not matched to the next QRS of the reference. Leaving them out would hide the largest errors.
+
+## Clarifications added after the freeze
+
+Added on 2027-01-01 at the user's choice, after the freeze, but before any interval was computed on any record and before any interval code existed. Two independent programs (limit I1) need the same exact reading. No rule, reason, order, metric or limit elsewhere in this document is changed; if a line here ever contradicts the rest of the document, the rest holds.
+
+### Exact reading of the rules
+
+- **Span list**: all regions of the window (for the reference: all waves of the record), sorted by onset, then offset, then P, QRS, T. The **left gap** of a QRS is the P and T regions between it and the previous QRS in the list, or the start of the list; the **right gap** is those between it and the next QRS, or the end of the list. PR uses the left gap, QT and centre to centre the right gap, QRS duration none.
+- **Used regions**: always the QRS itself; for PR also every P of the left gap; for QT also every T of the right gap; for centre to centre also the next QRS, if there is one.
+- OVERLAP: a used QRS, or any region of the used gap, shares an instant with any other region of the span list. Both ends belong to a region, so one shared sample is an overlap.
+- SPLIT_QRS: a used QRS has another QRS directly before or after it in the list.
+- AMBIGUOUS: the used gap has more than one P, more than one T, or a P before a T. This also holds for the gap at the start or end of the list. It is never given for QRS duration.
+- CUT, DISAGREED, NO_LENGTH: true for any used region.
+- SPAN_EDGE: a used region is the first or the last of the list, or centre to centre has no next QRS.
+- MISSING_P: the left gap has no P. MISSING_T: the right gap has no T.
+- Centre to centre = ((onset + offset) of the next QRS - (onset + offset) of this QRS) / 2, rounded down to a whole nanosecond.
+- Matching: all QRS regions of the model from all windows, cut ones too, against all QRS waves of the reference. Overlap has the same meaning as above.
+
+### Intervals file
+
+- UTF-8, lines end with "\n", first line: `id,window,qrs_onset_ns,interval,value_ns,reason,ref_ns,ref_reason`
+- Records in the order of the manifest, windows in time order, QRS regions by onset. Four rows for each QRS region of the model, in the order PR, QRS, QT, CENTRE.
+- Exactly one of `value_ns` and `reason` is filled, and exactly one of `ref_ns` and `ref_reason`. The reasons are the names of the table above.
+- `ref_reason` can also be NO_REFERENCE (the record has no reference in the demo input) or UNMATCHED (the QRS has no one to one match).
+- Both programs fill the two reference columns only from `reference.csv` in the demo input folder. The LUDB scoring folder has none, so all its rows say NO_REFERENCE. The LUDB marks enter only in the scoring step, not in this file.
+- I1 compares every column. So on the 41 LUDB records it checks the model values and reasons. Reference values and matching for the scoring exist only in Python; the comparison with Kotlin covers them on strip B, and hand-written tests cover them on each side.
 
 ## Scoring on LUDB
 
