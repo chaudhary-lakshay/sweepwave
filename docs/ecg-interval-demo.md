@@ -1,6 +1,6 @@
 # Experimental ECG interval measurement demo: design and frozen protocol
 
-Status: design. No interval has been computed on any record yet. Rules, matching, metrics and limits below are not changed after an interval result is seen. One marked section, "Clarifications added after the freeze", was added later, also before any interval was computed.
+Status: rules and scoring done (results below), screen and device check not done yet. The protocol was frozen before any interval was computed. Rules, matching, metrics and limits below are not changed after an interval result is seen. One marked section, "Clarifications added after the freeze", was added later, also before any interval was computed.
 
 What was already known when this was written: the boundary scores on LUDB (docs/ecg-annotation-demo.md) and the pictures of both demo strips. So the rules are fixed before the interval scores, but not blind to the model. One case was known: on strip B the model draws a 2 ms P region beside a real P.
 
@@ -103,6 +103,48 @@ The same 41 records, lead II, one window each, the same model classes as in the 
 - **I3:** values computed in Python from the device's own region file equal the device's interval file: 0 differences. Device against desktop values are reported, not limited; the regions are known to differ by 2 ms at 7 of 152 places.
 
 The scorer is committed before the run. It is run once.
+
+## Results on LUDB (one run, 2027-01-01, scorer 4718ee9 committed before it)
+
+Inputs: the regions of the boundary scoring (Temp/ludb-run1, regions.csv sha256 fea734f7...). Outputs: Temp/ecg-intervals-run1 (score.json sha256 5412884e..., ludb-intervals.csv d6eb830c...).
+
+- **I1: 0 differences** in 972 rows of LUDB and 228 rows of both strips (strip B with its reference columns).
+- **I2: 0 failures** in the same rows.
+- 37 records accepted, 4 refused (3 MOTION, 1 CLIPPED). Four reference waves have only one mark, all in the refused record 95; none has no mark.
+
+Errors are model minus reference in ms, for measured beats only. In brackets the 95% bootstrap interval over records.
+
+| | PR | QRS | QT | QRS centre to centre |
+|---|---|---|---|---|
+| Measured / reference set, accepted records | 193 / 217 | 230 / 237 | 201 / 237 | 186 / 206 |
+| Yield, accepted records | 88.9% | 97.0% | 84.8% | 90.3% |
+| Yield, all 41 records | 86.9% (of 222) | 87.5% (of 263) | 76.4% (of 263) | 80.2% (of 232) |
+| Mean signed error | 0.9 (-2.3 to 4.2) | 2.0 (-2.8 to 7.4) | 3.6 (-1.3 to 8.7) | 0.0 (-0.5 to 0.6) |
+| Standard deviation | 14.3 | 18.3 | 20.0 | 6.2 |
+| Median signed error | 0 | 0 | 2 | 0 |
+| 5th to 95th percentile, signed | -18.8 to 22.8 | -23.1 to 30.0 | -26.0 to 30.0 | -9.8 to 10.0 |
+| Median absolute error | 6 (4 to 10) | 8 (6 to 10) | 10 (6 to 12) | 4 (3 to 5) |
+| 95th percentile, absolute | 28.8 | 43.1 | 34.0 | 12.0 |
+| Largest absolute error | 78 | 76 | 122 | 24 |
+
+Beats of the reference set that were not measured, accepted records:
+
+| Reason | PR | QRS | QT | Centre |
+|---|---|---|---|---|
+| SPAN_EDGE | 15 | 6 | 21 | 11 |
+| CUT | 4 | 0 | 7 | 1 |
+| AMBIGUOUS | 4 | 0 | 7 | 6 |
+| SPLIT_QRS | 0 | 1 | 1 | 2 |
+| MISSING_P | 1 | | | |
+
+The refused records add 5, 26, 26 and 26 beats. No beat was unmatched. 12 PR values of the model have no reference value (reference unavailable) and so no error. No measured value came from a wrong P, T or next QRS.
+
+How to read this:
+
+- Errors cluster by record. The three largest QT errors (122, 92 and 90 ms) are all in record 101; QRS duration is 52 to 66 ms too long in several beats of record 91. Nothing on the screen warns of that: such values look like any other.
+- A QRS error with a 95th percentile of 43 ms is large against a duration of about 100 ms. Centre to centre is the steadiest value, partly because equal errors of neighbouring beats cancel.
+- The yield depends on the setup: one 6 s span per record, so the edges cost more than in a long recording.
+- The limits below apply: training overlap, one lead, 10 s of rest, and a failed signal gate, stitching and original parity test.
 
 ## Screen
 
