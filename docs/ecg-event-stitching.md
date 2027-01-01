@@ -98,7 +98,7 @@ Ten development records at six phases, desktop wheel, committed motion gate, `st
 
 - No S1 or S5 violation in any set, in prompt and late mode.
 - The exposure for harm is 0 in every set: no annotated beat pair closer than 300 ms lies across a boundary with both windows observed. Zero harm therefore proves little here. Close beats are covered by synthetic tests only.
-- The 14 unmixed duplicates that stay were read one by one at M = 40 ms. In all 14, one window by itself reports two events near the beat, one on each side of the boundary (window k+1 in 13 cases, window k in one case in record 210; spacing 17 to 102 ms; 7 of the 14 are in record 118). That is a double detection inside one window. Rule 5 keeps two events of one window on purpose, because they could be two beats, so no M can fix these cases. The frozen definition of a duplicate counts them all the same.
+- The 14 unmixed duplicates that stay were read one by one at M = 40 ms. In all 14, one window by itself reports two events near the beat, one on each side of the boundary (window k+1 in 13 cases, window k in one case in record 210; spacing 17 to 102 ms; 7 of the 14 are in record 118). That is a double detection inside one window. The rule never pairs two events of one window (rule 2) and lets an owner release its unpaired event (rules 4 and 6), because two events can be two beats. No M can fix these cases. The frozen definition of a duplicate counts them all the same.
 - S2 asks for 90% of the duplicates. On development data the share is 66%, so a failed S2 on the evaluation records is likely. It will be reported, not repaired: rule, definition and criteria stay as frozen.
 
 ### Kotlin stitcher against the reference
@@ -107,7 +107,7 @@ Ten development records at six phases, desktop wheel, committed motion gate, `st
 
 ### Wiring
 
-`EcgAnalysis` runs one `EcgEventStitcher` per epoch at M = 40 ms. An accepted result settles its window as observed. Gate rejection, failure, full queue, refusal and expiry settle it as unobserved. Unit tests cover a merged duplicate and a recovered beat, a failure at the record end, a rejected, late and queue-full window, and stop, restart, close and internal failure with events pending. Without the epoch check four of the stop and restart tests fail.
+`EcgAnalysis` runs one `EcgEventStitcher` per epoch at M = 40 ms. An accepted result settles its window as observed. Gate rejection, failure, full queue, refusal and expiry settle it as unobserved. A window with a gap is rejected by the gate as MISSING_SAMPLE and takes the same path; the rejected-window test uses that reason, with a simulated gate result and not a real gap in the samples. Unit tests cover a merged duplicate and a recovered beat, a failure at the record end, a rejected, late and queue-full window, and stop, restart, close and internal failure with events pending. Without the epoch check four of the stop and restart tests fail.
 
 Released events reach only an internal test listener and three counters. There is no marker, no alarm and no renderer change.
 
@@ -131,14 +131,15 @@ One run on the ten evaluation records at six phases, M = 40 ms, at commit c16292
 | 12 dB, no verdict | 6077 of 8910 | 20 of 31 | 9 of 10 | 234 / 217 | 78 / 69 | 0 / 1 |
 | 6 dB, no verdict | 2250 of 8910 | 10 of 14 | 4 of 4 | 114 / 104 | 17 / 13 | 0 / 0 |
 
-- **Unfixed duplicates.** In 25 of the 26 unmixed cases one window by itself reports two or more events near the beat, on both sides of the boundary (only k+1 in 11, only k in 10, both in 4). Rule 5 keeps them on purpose. In the last case (record 221) the two windows place one event each, 55 ms apart, which is more than M. 223 has 12 of the 26 and 221 has 7.
-- **Harm.** No annotated beat pair closer than M lies across a counted boundary, and only 4 pairs closer than 300 ms do. Zero harm on these records is weak evidence. Close beats are covered by synthetic tests only.
+- **Unfixed duplicates.** In 25 of the 26 unmixed cases one window by itself reports two or more events near the beat, on both sides of the boundary (only k+1 in 11, only k in 10, both in 4). The rule keeps them on purpose: it never pairs two events of one window (rule 2), and an owner releases its unpaired event (rules 4 and 6). In the last case (record 221) the two windows place one event each, 55 ms apart, which is more than M. 223 has 12 of the 26 and 221 has 7.
+- **Harm.** No annotated beat pair closer than M lies across a counted boundary, and only 4 pairs closer than 300 ms do. Zero harm on these records is weak evidence. Close beats are covered by synthetic tests only, with spacings below, at and above M, seen by both windows or by one.
 - **Agreement |a-b|** of the AGREED events, unmixed: 1798 events, median 2 ms, 95% at most 8 ms, largest 27 ms. Largest at 12 dB 40 ms and at 6 dB 30 ms. This is the disagreement of two windows, not the error against the true beat.
 - **Detector errors remain.** In the whole unmixed stitched stream 4270 of 148963 reference beats are missed and 4319 events are false (six phases, same beats). Stitching changes only what happens at boundaries.
 - **Kotlin.** `EcgEventStitcher` gives the same released events as the reference on these 180 sessions too: 417725 lines, 0 different positions. This check was added after the run and is not a criterion.
 
 ### Limits
 
+- A number for the uncertainty exists only for AGREED events: 1798 of 149027 released unmixed events, about 1%. All others carry null, which means unknown.
 - A double detection inside one window is not repaired. That needs a rule within a window, such as a refractory check, with its own protocol and unseen records. These evaluation records are now used.
 - Six phases repeat the same beats, so the counts are not independent samples.
 - Training overlap of the model with these public records is not excluded.
