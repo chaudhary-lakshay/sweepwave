@@ -135,6 +135,8 @@ N3 removes only 6% of the false events. The model has 133.7 per hour at 12 dB an
 | T3 | 54.4 (213) | yes |
 | T4 | 54.4 (213) | no: N beats in 111 and 228 |
 
+T2 moves even a plain upright beat about 38 ms early, to the lobe that the band-pass filter puts before the R. A synthetic test had expected it to stay; the rule was frozen, so the expectation was corrected, not the rule.
+
 T1 and T3 do remove the shift of the median (219, 221, 233: from +36, +36, -37 ms to within 4 ms) and help record 111. But in 213 and 214 the largest V errors grow, and the rule looks at the worst record. There is no second round and the rule is not changed afterwards.
 
 So in the final run "time only" is the original and "both" is N3. The time limits then measure the original detector, on set C for the first time on independent records.
@@ -209,11 +211,25 @@ Mixing noise into set C makes the gate accept 5 windows that it refuses without 
 
 LUDB set C, original detector against the model: 95% of the time errors within 24 against 16 ms, largest 88 against 71 ms; wide beats median 2 against 8 ms. Five paced records (not in the limits): 4 of 11 events more than 50 ms off, model 2. The six records with extrasystoles that are not paced: 33 beats, all found, 1 more than 50 ms off; these beats have no label.
 
+What N3 removes, and events more than 50 ms off:
+
+| Set | False events removed by N3 | True events lost by N3 | Over 50 ms: original | N3 ("both") | Model, merged |
+|---|---|---|---|---|---|
+| B unmixed | 2 of 14 | 11 | 1185 of 32868 (3.6%) | 1181 of 32857 (3.6%) | 82 of 32181 (0.3%) |
+| B 12 dB | 5 of 561 | 19 | 339 of 12247 (2.8%) | 329 of 12228 (2.7%) | 25 of 12183 (0.2%) |
+| B 6 dB | 36 of 518 | 15 | 119 of 4318 (2.8%) | 112 of 4303 (2.6%) | 20 of 4294 (0.5%) |
+| C | 0 of 0 | 0 | 3 of 902 (0.3%) | 3 of 902 (0.3%) | 1 of 902 (0.1%) |
+| D | 0 of 72 | 0 | 2 of 781 (0.3%) | 2 of 781 (0.3%) | 3 of 781 (0.4%) |
+
+Set D, paced: 5 of 11 events more than 50 ms off, model 2; extrasystoles, not paced: 0 of 25.
+
 # What this shows
+
+- **Time:** no better rule was found, and the original detector misses the time limits too. T-a to T-d measured the unchanged original, not a new method. On B it has far more events over 50 ms than the model.
 
 - **Independent part (set C):** the original detector found all 902 beats in analysed windows with no false event. No narrow beat is more than 50 ms off; 3 of the 54 wide ones are, and these three decide T-d. This is the first check on records that we had not seen. The model saw these records in training, so its better time there may be flattered.
 - **V beats:** still only exploratory, because every record with V labels here was seen before.
-- **Motion noise:** N3 is not a solution. It removes 1% of the false events at 12 dB and 7% at 6 dB on B, none on D, and costs V beats.
+- **Motion noise:** N3 is not a solution. It removes 1% of the false events at 12 dB and 7% at 6 dB on B, none on D. Unmixed and at 12 dB it drops about four to five true events for each false one, many of them V beats.
 - On the development records every rule that removed clearly more false events also removed more V beats than allowed. With amplitude and flank rules alone there was no allowed setting near the model.
 - T1 and T3 took away the median shift on the development records but were not chosen and were not run on B, C or D. Whether they would help there is unknown.
 
