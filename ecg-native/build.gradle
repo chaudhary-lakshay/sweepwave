@@ -1,6 +1,6 @@
 plugins { id 'org.jetbrains.kotlin.jvm' }
 kotlin { jvmToolchain(17) }
-dependencies { testImplementation 'junit:junit:4.13.2' }
+dependencies { implementation project(':waveform-core'); testImplementation 'junit:junit:4.13.2' }
 
 // The host library (tools/Build-EcgNative.ps1 -> native\out\host\sweepwave_ecg.dll) is passed
 // with -PecgHostLib=<path>; without it the native tests are skipped via assumeTrue.
