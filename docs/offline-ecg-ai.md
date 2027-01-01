@@ -217,7 +217,7 @@ Retained raw samples and engine counts were identical with and without the monit
 - The bench submits empty lists. It checks windows and ownership, not detections. The model was first run through the monitor in milestone 4, on synthetic ECG only.
 - An accepted window is still not a clean window. The electrode motion result of milestone 2 applies unchanged.
 - The first 2 s of a record and the tail after the last owned span belong to no window.
-- Two windows can place one beat on opposite sides of a boundary, so a beat there can be counted twice or lost. There is no merge rule.
+- Two windows can place one beat on opposite sides of a boundary, so a beat there can be counted twice or lost. A stitching rule was added later; see ecg-event-stitching.md.
 - A gap in the 4 s overlap of two windows rejects both, which leaves 12 s not observed.
 - Lateness is measured in signal time. While the engine is paused or after the record has ended, an unanswered ticket never expires.
 - Tickets dropped by a stop, error or restart give no event. A caller must count every unanswered `Ready` window as not observed.
@@ -417,7 +417,7 @@ native\out\parity\host\ecg-parity.exe diff stages16.tsv stages31.tsv
 ### Limits
 
 - **Noise gate, unresolved:** the motion gate added later fails its own protocol (ecg-signal-quality.md, "Evaluation results"). It accepts fewer windows with electrode motion noise than the milestone 2 gate, but not few enough, and it rejects too many unmixed windows in record 222. An accepted window is not a clean window.
-- **Boundary beats, unresolved:** there is no merge rule, so a beat at an ownership boundary can be counted twice or lost (milestone 3).
+- **Boundary beats, partly resolved:** the stitching rule added later recovered 21 of 21 lost beats on its evaluation records, but removed only 42 of 68 duplicates and so fails its own 90% limit. Most of the rest are double detections inside one window (ecg-event-stitching.md, "Evaluation results").
 - **Training overlap, unresolved:** records 100, 101 and 103 cannot be treated as held out (milestone 1).
 - **Licence:** research and education only. One training teacher (CARMEN) is under a noncommercial licence. Do not distribute an APK that contains the model.
 - One device, three runs per mode, synthetic signal for the stress runs. No battery, heat or long-run test. No clinical validation.
@@ -430,7 +430,7 @@ Open before milestone 5 (markers):
 
 - Device output does not match the desktop within the fixed limit. The cause is known and not removed. QRS detection on device output was scored on three records only; other outputs were not scored.
 - The gate does not reliably reject electrode motion noise.
-- There is no rule for beats at window boundaries.
+- Boundary stitching fails its duplicate limit. Double detections inside one window have no rule.
 - Training overlap is not excluded.
 
 Overlays and markers have not been started. Default builds contain no model and no native ECG library.

@@ -103,4 +103,44 @@ Ten development records at six phases, desktop wheel, committed motion gate, `st
 
 ### Kotlin stitcher against the reference
 
-`EcgEventStitcher` was replayed on all 180 development sessions at M = 40 ms, in prompt and late mode, with `ecgStitchBench` and `stitch_score.py compare`: 392962 released events (211986 prompt, 180976 late), 0 different positions in time, source, owner, basis, uncertainty or release time. The class is not connected to `EcgAnalysis` yet, and no evaluation record has been opened.
+`EcgEventStitcher` was replayed on all 180 development sessions at M = 40 ms, in prompt and late mode, with `ecgStitchBench` and `stitch_score.py compare`: 392962 released events (211986 prompt, 180976 late), 0 different positions in time, source, owner, basis, uncertainty or release time. At that point the class was not connected to `EcgAnalysis` and no evaluation record had been opened.
+
+### Wiring
+
+`EcgAnalysis` runs one `EcgEventStitcher` per epoch at M = 40 ms. An accepted result settles its window as observed. Gate rejection, failure, full queue, refusal and expiry settle it as unobserved. Unit tests cover a merged duplicate and a recovered beat, a failure at the record end, a rejected, late and queue-full window, and stop, restart, close and internal failure with events pending. Without the epoch check four of the stop and restart tests fail.
+
+Released events reach only an internal test listener and three counters. There is no marker, no alarm and no renderer change.
+
+### Evaluation results
+
+One run on the ten evaluation records at six phases, M = 40 ms, at commit c162926. No rule, limit or definition was changed afterwards. **S2 fails for duplicates, so the protocol as a whole is not passed.**
+
+| Criterion | Result | Verdict |
+|---|---|---|
+| S1 invariants, all sets | 0 violations, prompt and late | pass |
+| S2 duplicates, unmixed, at least 90% | 42 of 68 fixed, 61.8% | **FAIL** |
+| S2 lost beats, unmixed, at least 90% | 21 of 21 fixed | pass |
+| S3 harmed beats, all sets | 0, with very little exposure (below) | pass |
+| S4 false events within 300 ms, unmixed | 415 plain, 375 stitched | pass |
+| S4 missed beats within 300 ms, unmixed | 484 plain, 463 stitched | pass |
+| S5 delay bounds, all sets | 0 violations, prompt and late | pass |
+
+| Set | Windows accepted | Duplicates fixed | Lost beats fixed | False within 300 ms, plain / stitched | Missed within 300 ms, plain / stitched | Close pairs across a boundary, under 40 / 300 ms |
+|---|---|---|---|---|---|---|
+| unmixed | 16767 of 17960 | 42 of 68 | 21 of 21 | 415 / 375 | 484 / 463 | 0 / 3 |
+| 12 dB, no verdict | 6077 of 8910 | 20 of 31 | 9 of 10 | 234 / 217 | 78 / 69 | 0 / 1 |
+| 6 dB, no verdict | 2250 of 8910 | 10 of 14 | 4 of 4 | 114 / 104 | 17 / 13 | 0 / 0 |
+
+- **Unfixed duplicates.** In 25 of the 26 unmixed cases one window by itself reports two or more events near the beat, on both sides of the boundary (only k+1 in 11, only k in 10, both in 4). Rule 5 keeps them on purpose. In the last case (record 221) the two windows place one event each, 55 ms apart, which is more than M. 223 has 12 of the 26 and 221 has 7.
+- **Harm.** No annotated beat pair closer than M lies across a counted boundary, and only 4 pairs closer than 300 ms do. Zero harm on these records is weak evidence. Close beats are covered by synthetic tests only.
+- **Agreement |a-b|** of the AGREED events, unmixed: 1798 events, median 2 ms, 95% at most 8 ms, largest 27 ms. Largest at 12 dB 40 ms and at 6 dB 30 ms. This is the disagreement of two windows, not the error against the true beat.
+- **Detector errors remain.** In the whole unmixed stitched stream 4270 of 148963 reference beats are missed and 4319 events are false (six phases, same beats). Stitching changes only what happens at boundaries.
+- **Kotlin.** `EcgEventStitcher` gives the same released events as the reference on these 180 sessions too: 417725 lines, 0 different positions. This check was added after the run and is not a criterion.
+
+### Limits
+
+- A double detection inside one window is not repaired. That needs a rule within a window, such as a refractory check, with its own protocol and unseen records. These evaluation records are now used.
+- Six phases repeat the same beats, so the counts are not independent samples.
+- Training overlap of the model with these public records is not excluded.
+- Event times come from the desktop wheel. The device output differs (offline-ecg-ai.md) and was not stitched or scored here.
+- The stitcher's cost on a device was not measured. It handles a few integers per window, once every 6 s. Inference did not change in this stage.
