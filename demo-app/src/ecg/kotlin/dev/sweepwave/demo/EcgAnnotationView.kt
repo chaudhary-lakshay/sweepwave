@@ -1,6 +1,7 @@
 package dev.sweepwave.demo
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -24,6 +25,7 @@ import dev.sweepwave.ecg.lastSampleNs
 import dev.sweepwave.ecg.traceLines
 import dev.sweepwave.poc.geometry.ViewMode
 import dev.sweepwave.poc.geometry.Viewport
+import dev.sweepwave.poc.store.TraceSnapshot
 
 /** The annotation demo screen, drawn in onDraw on the UI thread. RESEARCH ONLY,
  * NOT FOR DIAGNOSIS. Rows top to bottom: coverage band, the trace with light
@@ -32,7 +34,8 @@ import dev.sweepwave.poc.geometry.Viewport
  * All x values come from StripGeometry; erased sweep columns are clipped out of
  * EVERY row. The trace is identical with annotations on and off. No Paint or
  * Path is allocated in onDraw; body time is recorded in a preallocated
- * LongArray of 20000 while measuring is on, counting overflow. */
+ * LongArray of 20000 while measuring is on, counting overflow. In SWEEP mode each
+ * cycle's trace is drawn once into a cached ALPHA_8 bitmap. */
 class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
     // Inputs, set by the activity.
     var strip: DemoStrip? = null
@@ -55,6 +58,7 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     private val path = Path()
     private val density = resources.displayMetrics.density
     private val tracePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.5f; color = Color.rgb(20, 20, 20) }
+    private val cyclePaint = Paint().apply { color = Color.rgb(20, 20, 20) } // ALPHA_8 cycle bitmaps take the colour of this paint.
     private val bandPaint = Paint().apply { color = Color.argb(110, 150, 150, 150) }
     private val missingText = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(70, 70, 70); textSize = 10f * density }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 30, 30); textSize = 11f * density }
@@ -71,8 +75,14 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     // One cached scroll plan by (watermark, duration, size); one SweepCycles by shape.
     private var cachedScroll: TraceLines? = null
     private var cachedKey: Pair<Long, Viewport>? = null
+    private var cachedSnapshot: TraceSnapshot? = null
     private var cycles: SweepCycles? = null
     private var cyclesKey: Viewport? = null
+    private var cyclesSnapshot: TraceSnapshot? = null
+    // Up to two cycle bitmaps (current and previous), keyed by cycle; no recycle() (the render thread may still hold them).
+    private val cycleBitmaps = HashMap<Long, Bitmap>()
+    private var bitmapKey: Viewport? = null
+    private var bitmapSnapshot: TraceSnapshot? = null
 
     init { setBackgroundColor(Color.WHITE) } // The theme is dark and all colours here are made for white.
 
@@ -161,7 +171,6 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
         val last = lastSampleNs(s.snapshot, watermark)
         if (mode == ViewMode.SWEEP) {
             val d = durationNs
-            val cy = cyclesFor(vp)
             var k = maxOf(0L, Math.floorDiv(vp.lowerTime(watermark), d))
             while (k * d <= watermark) {
                 var tHi = minOf((k + 1) * d, watermark)
@@ -171,7 +180,7 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
                 if (tHi >= tLo) {
                     canvas.save()
                     canvas.clipRect(((tLo - k * d).toDouble() * width / d).toFloat(), 0f, ((tHi - k * d).toDouble() * width / d).toFloat(), traceH.toFloat())
-                    drawLines(canvas, cy.cycle(k))
+                    canvas.drawBitmap(cycleBitmap(k, vp), 0f, 0f, cyclePaint)
                     canvas.restore()
                 }
                 k++
@@ -243,17 +252,34 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
         }
     }
 
-    // The viewport is the key: it holds width, height, duration and range.
+    // The viewport is the key: it holds width, height, duration and range. The snapshot object (===) must match too.
     private fun scrollLines(vp: Viewport, watermark: Long): TraceLines {
         val key = Pair(watermark, vp)
         val cached = cachedScroll
-        if (cached != null && cachedKey == key) return cached
-        return traceLines(strip!!.snapshot, watermark, vp).also { cachedScroll = it; cachedKey = key }
+        val snapshot = strip!!.snapshot
+        if (cached != null && cachedKey == key && cachedSnapshot === snapshot) return cached
+        return traceLines(snapshot, watermark, vp).also { cachedScroll = it; cachedKey = key; cachedSnapshot = snapshot }
     }
 
     private fun cyclesFor(vp: Viewport): SweepCycles {
         val cached = cycles
-        if (cached != null && cyclesKey == vp) return cached
-        return SweepCycles(strip!!.snapshot, vp).also { cycles = it; cyclesKey = vp }
+        val snapshot = strip!!.snapshot
+        if (cached != null && cyclesKey == vp && cyclesSnapshot === snapshot) return cached
+        return SweepCycles(snapshot, vp).also { cycles = it; cyclesKey = vp; cyclesSnapshot = snapshot }
+    }
+
+    // One ALPHA_8 bitmap per visible sweep cycle, drawn once and reused. Kept only for k-1..k+1;
+    // cleared when the viewport or the snapshot object changes.
+    private fun cycleBitmap(k: Long, vp: Viewport): Bitmap {
+        val snapshot = strip!!.snapshot
+        if (bitmapKey != vp) { cycleBitmaps.clear(); bitmapKey = vp }
+        if (bitmapSnapshot !== snapshot) { cycleBitmaps.clear(); bitmapSnapshot = snapshot }
+        cycleBitmaps[k]?.let { return it }
+        val bits = Bitmap.createBitmap(vp.width, vp.height, Bitmap.Config.ALPHA_8)
+        drawLines(Canvas(bits), cyclesFor(vp).cycle(k))
+        val it = cycleBitmaps.keys.iterator()
+        while (it.hasNext()) { val key = it.next(); if (key < k - 1 || key > k + 1) it.remove() }
+        cycleBitmaps[k] = bits
+        return bits
     }
 }
