@@ -63,7 +63,7 @@ Limits, on the primary records, pooled:
 
 If B2 or B3 fails, it is reported as failed and the screen text says so.
 
-## Results of part 1 (added after the run; nothing above was changed)
+## Results of part 1 (added after the run; no rule or limit was changed)
 
 Code 9602a1b, one scoring run. 6600 windows, 6098 analysed, 502 refused by the gate (468 MOTION, 33 BASELINE_UNSTABLE, 1 NOISY).
 
@@ -103,7 +103,8 @@ Device (24AC00052B6A, build 22978d2, model MGQ300, 60 Hz):
 | Scripted touch | 8 of 8 steps on strip A, 7 of 7 on strip B; the view stays 1122 px high |
 
 - The two text lines use the space reserved for the text of a selected beat and are hidden while a beat is selected.
-- After the refused windows of strip A the rate is shown as not analysed, and after Restart as not analysed PENDING. Staleness after 12 s is tested in the JVM only: on these strips a newer window always settles first.
+- Touch was repeated on build 42e168e, now with a tap in sweep mode: 9 of 9 steps on strip A, 8 of 8 on strip B, same height, and the same files as build 22978d2. D1 to D4 were not repeated for this build. It changes two texts: "QRS rate accuracy check FAILED (limit B3)" stays on the screen while a beat is selected, and a band too narrow for its rate shows no rate. Before, a cut "82.1" could read "8".
+- After Restart the rate is shown as not analysed PENDING (seen on the device). For the refused windows of strip A the file of the app gives the reason instead of a rate; that the text then hides the older rate is tested in the JVM only. Staleness after 12 s is tested in the JVM only: on these strips a newer window always settles first.
 - On strip A the rates equal the desktop ones; the timing change differs by 0.06 ms (known parity difference).
 
 # Part 2: VPC-like candidates
@@ -198,7 +199,7 @@ Device: only 24AC00052B6A and dev.sweepwave.demo.benchmark, battery at least 20%
 - One lead, one database from the 1970s, 360 Hz, adults. One annotated source, no second check by us.
 - Research-only model and licences; APKs with the model or records are not distributed.
 
-# Results of part 2 (added after the run; nothing above was changed)
+# Results of part 2 (added after the run; no rule or limit was changed)
 
 **Candidate highlighting stays disabled. V2 and V4 failed.** The annotation demo does not read the beat output (only the device parity self-test does), and strip C (record 200) is not built into the demo.
 
@@ -222,11 +223,15 @@ Code 0caa75f, one scoring run, after U1.
 | VPC recall, 95% interval | 0.355 (0.229 to 0.531) | 0.265 (0.140 to 0.650) |
 | Overall recall, refused windows too | 0.266 | 0.195 |
 | Recall among eligible | 0.821 (463 of 564) | 0.973 (286 of 294) |
+| V / N beats with an eligible region | 43.2% / 92.0% | 27.2% / 88.6% |
+| Wrong candidates per analysed hour | 3.6 | 13.0 |
 | V / N beats in analysed windows | 74.9% / 91.4% | 73.6% / 94.1% |
 | Sinus precision / recall | 0.995 / 0.918 | 0.984 / 0.884 |
 | Fusion precision / recall | 0.000 / 0.000 (10 beats) | 1.000 / 0.009 (324 beats) |
 | Unknown precision / recall | 0.000 / 0.000 (2 beats) | no beats |
 | Paced | no beats | no beats |
+
+All 22 records: precision 0.902 (749 of 830), recall 0.314 (749 of 2386), 8.0 wrong candidates per hour.
 
 Counted beats of the primary records by label group (rows) and model class or reason (columns):
 
@@ -237,6 +242,15 @@ Counted beats of the primary records by label group (rows) and model class or re
 | fusion | 6 | 3 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
 | unknown | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
 | no beat | 5 | 1 | 0 | 0 | 0 | 0 | 461 | 1 | 566 | 2 | 0 | 0 |
+
+The same for the overlap records:
+
+| Label | sinus | vpc | fusion | unknown | none | TIE | CUT | SPAN_EDGE | SPLIT_QRS | DISAGREED | NO_LENGTH | no region |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| V | 7 | 286 | 0 | 0 | 1 | 0 | 3 | 23 | 180 | 42 | 2 | 537 |
+| N | 16432 | 20 | 0 | 0 | 1 | 1 | 319 | 767 | 580 | 417 | 3 | 39 |
+| fusion | 256 | 41 | 3 | 0 | 0 | 0 | 5 | 14 | 5 | 0 | 0 | 0 |
+| no beat | 1 | 0 | 0 | 0 | 0 | 0 | 314 | 3 | 960 | 3 | 0 | 0 |
 
 Primary records:
 
@@ -255,10 +269,26 @@ Primary records:
 | 228 | 343 | 178 | 0.52 | 0 |
 | 234 | 3 | 1 | 0.33 | 0 |
 
+Overlap records:
+
+| Record | V | found | recall | wrong candidates |
+|---|---|---|---|---|
+| 100 | 1 | 1 | 1.00 | 0 |
+| 103 | 0 | 0 | - | 0 |
+| 117 | 0 | 0 | - | 0 |
+| 123 | 3 | 1 | 0.33 | 0 |
+| 202 | 18 | 8 | 0.44 | 11 |
+| 213 | 153 | 101 | 0.66 | 39 |
+| 221 | 393 | 52 | 0.13 | 0 |
+| 231 | 2 | 0 | 0.00 | 0 |
+| 232 | 0 | 0 | - | 9 |
+| 233 | 511 | 123 | 0.24 | 2 |
+
 Why the recall is low:
 
+- Only 43.2% of the V beats have an eligible region, against 92.0% of the N beats.
 - Of the 842 V beats not found in the primary records, 414 have no QRS region, 241 have a split one, 100 are called sinus, and 87 are cut, disagreed, at a span edge, one sample long or a tie.
-- Checked after the run: at all 414 beats without a region the wave output has no QRS sample within 60 ms, while the beat output says vpc at 406 of them. So this is not an error of the matching. The wave output of the model does not mark many wide ventricular beats as QRS, or marks only parts of them. Every part of this demo that starts from a QRS region loses them.
+- Checked after the run: at all 414 beats without a region the wave output has no QRS sample within 60 ms, while the beat output says vpc at 406 of them. So this is not an error of the matching. The wave output of the model does not mark many ventricular beats as QRS, or marks only parts of them. Every part of this demo that starts from a QRS region loses them.
 - The beat output alone is good (U1). Reading it without a QRS region would be another rule. It was not evaluated here, because U1 uses the annotated beat positions and so says nothing about false candidates between beats. It would need its own protocol, and these records have now been seen.
 - The same gap may explain part of the rate errors of part 1: a missed or split ventricular beat can make the intervals around it unavailable. This was not measured.
 - In the overlap set most wrong candidates are fusion beats (41 of 61, 39 of them in record 213). The model almost never says fusion.
