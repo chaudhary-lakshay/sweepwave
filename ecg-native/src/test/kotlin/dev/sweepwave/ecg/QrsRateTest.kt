@@ -170,6 +170,73 @@ class QrsRateTest {
             late.latestRate(23 * SEC))
     }
 
+    // --- centre marks and the stale time ---------------------------------------
+
+    @Test
+    fun centreMarksOfOneWindow() {
+        val st = rhythmState(2500, 3500, 4500, 5500, 6500)
+        assertEquals(
+            listOf(
+                CentreMark(2_500_000_000L, 3_500_000_000L, "1000"),
+                CentreMark(3_500_000_000L, 4_500_000_000L, "1000"),
+                CentreMark(4_500_000_000L, 5_500_000_000L, "1000"),
+                CentreMark(5_500_000_000L, 6_500_000_000L, "1000"),
+            ),
+            st.centreMarks())
+        // No ANALYSED window: empty.
+        assertEquals(emptyList<CentreMark>(), AnnotationState.start(1, 0, 10 * SEC).centreMarks())
+        // Centres as in coveredOneMillisecondBelowThreeSecondsIsLowCoverage:
+        // the 999 ms interval, digits only.
+        val a = rhythm(2500, 3500, 4500)
+        for (i in 2749..2750) a[i] = 2
+        for (i in 2769..2771) a[i] = 3
+        val odd = AnnotationState.start(1, 0, 10 * SEC)
+            .settle(1, 0, WindowOutcome.Analysed(a), 10 * SEC)
+        assertEquals(
+            listOf(
+                CentreMark(2_500_000_000L, 3_500_000_000L, "1000"),
+                CentreMark(3_500_000_000L, 4_500_000_000L, "1000"),
+                CentreMark(4_500_000_000L, 5_499_000_000L, "999"),
+            ),
+            odd.centreMarks())
+    }
+
+    @Test
+    fun centreMarksOfAllAnalysedWindowsInTimeOrder() {
+        // The two windows of noPairCrossesWindows: window 0 starts at 0 s,
+        // window 1 at 6 s, so its centres are at 10.5, 11.5 and 12.5 s.
+        val st = AnnotationState.start(1, 0, 16 * SEC)
+            .settle(1, 0, WindowOutcome.Analysed(rhythm(2500, 3500, 4500)), 10 * SEC)
+            .settle(1, 1, WindowOutcome.Analysed(rhythm(4500, 5500, 6500)), 16 * SEC)
+        assertEquals(
+            listOf(
+                CentreMark(2_500_000_000L, 3_500_000_000L, "1000"),
+                CentreMark(3_500_000_000L, 4_500_000_000L, "1000"),
+                CentreMark(10_500_000_000L, 11_500_000_000L, "1000"),
+                CentreMark(11_500_000_000L, 12_500_000_000L, "1000"),
+            ),
+            st.centreMarks())
+    }
+
+    @Test
+    fun latestRateStaleNsIsTheOwnedEndPlusTwelveSeconds() {
+        // No settled window: null.
+        assertEquals(null, AnnotationState.start(1, 0, 16 * SEC).latestRateStaleNs())
+        // Window 0 of a record from 0: owned end 8 s plus 12 s.
+        val st = rhythmState(2500, 3500, 4500, 5500, 6500)
+        assertEquals(20L * SEC, st.latestRateStaleNs())
+        // The newest settled window decides; a settled window 1 (start 6 s)
+        // is not STALE at its own time, and the latest rate agrees.
+        val st2 = AnnotationState.start(1, 0, 16 * SEC)
+            .settle(1, 0, WindowOutcome.Analysed(rhythm(2500, 3500)), 10 * SEC)
+            .settle(1, 1, WindowOutcome.Rejected(EcgRejection.MOTION), 16 * SEC)
+        assertEquals(26L * SEC, st2.latestRateStaleNs())
+        assertEquals(RateValue.NoRateValue(NoRate.NOT_ANALYSED, Coverage.REJECTED, 1),
+            st2.latestRate(26L * SEC))
+        assertEquals(RateValue.NoRateValue(NoRate.STALE, null, 1, null, null),
+            st2.latestRate(26L * SEC + 1))
+    }
+
     // --- spread ---------------------------------------------------------------
 
     @Test

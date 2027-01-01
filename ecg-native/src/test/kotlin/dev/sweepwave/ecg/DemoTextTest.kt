@@ -417,6 +417,53 @@ class DemoTextTest {
     }
 
     @Test
+    fun rateCheckTextIsExact() {
+        assertEquals(
+            "The accuracy check of the QRS rate failed (limit B3). Experimental, not for diagnosis.",
+            RATE_CHECK_TEXT)
+    }
+
+    @Test
+    fun rateInfoTextCombinesThreeLines() {
+        assertEquals(
+            "QRS rate (model, 8 to 14 s): 60.0 per minute, 4 intervals, 4.0 of 6.0 s covered\n" +
+                "QRS centre timing change (not HRV): unavailable, 3 of 10 pairs\n" + RATE_CHECK_TEXT,
+            rateInfoText(rateRhythmState(), 10 * SEC))
+        // Without a settled window and without any interval.
+        assertEquals(
+            "QRS rate (model): unavailable, not analysed PENDING\n" +
+                "QRS centre timing change (not HRV): unavailable, 0 of 10 pairs\n" + RATE_CHECK_TEXT,
+            rateInfoText(AnnotationState.start(1, 0, 16 * SEC), 10 * SEC))
+    }
+
+    @Test
+    fun bandTextsCarryTheWindowRate() {
+        val st = rateRhythmState() // Window 1 (start 6 s) ANALYSED, window 0 PENDING.
+        assertEquals("ANALYSED, QRS rate 60.0/min",
+            bandText(CoverageSpan(8 * SEC, 14 * SEC, Coverage.ANALYSED, 1, null), st))
+        // Not ANALYSED: the coverage text alone.
+        assertEquals("PENDING", bandText(CoverageSpan(2 * SEC, 8 * SEC, Coverage.PENDING, 0, null), st))
+        assertEquals("NOT COVERED", bandText(CoverageSpan(14 * SEC, 16 * SEC, Coverage.NOT_COVERED, null, null), st))
+        // An ANALYSED span without a window carries no rate.
+        assertEquals("ANALYSED",
+            bandText(CoverageSpan(0 * SEC, 1 * SEC, Coverage.ANALYSED, null, null), st))
+    }
+
+    @Test
+    fun ratesAndSpreadCsvText() {
+        val st = rateRhythmState()
+        assertEquals(
+            "id,window,state,intervals,covered_ns,rate_mpm,reason\n" +
+                "r,0,PENDING,,,,NOT_ANALYSED\n" +
+                "r,1,ANALYSED,4,4000000000,60000,\n",
+            ratesCsv("r", st))
+        assertEquals(
+            "id,intervals,pairs,mean_change_ns,min_ns,median_ns,max_ns,reason\n" +
+                "r,4,3,,1000000000,1000000000,1000000000,TOO_FEW_PAIRS\n",
+            spreadCsv("r", st))
+    }
+
+    @Test
     fun rateAndSpreadLinesStayWithin110Characters() {
         // One dense window: QRS samples i..i+1 and T samples i+4..i+5 for
         // i = 1012..3982 step 10, a P at 1004..1005, window 1 of a 16 s

@@ -11,6 +11,7 @@ import android.graphics.PathEffect
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import dev.sweepwave.ecg.CentreMark
 import dev.sweepwave.ecg.Coverage
 import dev.sweepwave.ecg.CrossCheck
 import dev.sweepwave.ecg.DemoStrip
@@ -50,6 +51,8 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
     var runActive = true
     var positionNs = 0L
     var shown: Shown = Shown(emptyList(), emptyList())
+    var bandTexts: Map<Int, String> = emptyMap()
+    var centreMarks: List<CentreMark> = emptyList()
     var selectedLines: List<IntervalLine> = emptyList()
     var onRegionTap: ((WaveRegion?, Long?) -> Unit)? = null
     var measuring = false
@@ -141,6 +144,7 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
         drawModelRow(canvas, vp, watermark, traceBot, refTop)
         if (s.reference.isNotEmpty()) drawReferenceRow(canvas, s, vp, watermark, refTop, refBot)
         drawAxis(canvas, vp, watermark, s.endNs, refBot)
+        drawCentreMarks(canvas, vp, watermark, refBot)
         canvas.restore()
         if (shown.coverage.isNotEmpty()) { // Outside the erase clip, so that the row names stay readable.
             canvas.drawText(if (s.reference.isEmpty()) "model output (no reference, not validated)" else "model output", 4f, traceBot + textPaint.textSize, textPaint)
@@ -150,7 +154,7 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun drawCoverage(canvas: Canvas, vp: Viewport, watermark: Long, top: Int, bot: Int) {
         for (span in shown.coverage) {
-            val label = coverageText(span)
+            val label = span.window?.let { bandTexts[it] } ?: coverageText(span)
             // Half-open span: spans(fromNs, toNs - 1); 1 px minimum width; text clipped to its span.
             for (sp in StripGeometry.spans(vp, watermark, span.fromNs, span.toNs - 1)) {
                 val x0 = maxOf(0f, sp.x0.toFloat()); val x1 = maxOf(x0 + 1f, sp.x1.toFloat())
@@ -282,6 +286,25 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
                 if (textPaint.measureText(label) < vp.width - x) canvas.drawText(label, (x + 2).toFloat(), top + 6f + smallText.textSize, smallText)
             }
             sec++
+        }
+    }
+
+    // The measured centre values in the axis row under the second labels,
+    // centred between the two QRS middles. Only when the interval is one
+    // piece with both ends visible and the text is at least 4 px narrower
+    // than the span; inside the erase clip of drawBody. No allocation here
+    // beyond what spans() already does.
+    private fun drawCentreMarks(canvas: Canvas, vp: Viewport, watermark: Long, top: Int) {
+        if (centreMarks.isEmpty()) return
+        val y = top + 6f + 2.3f * smallText.textSize
+        for (m in centreMarks) {
+            val sp = StripGeometry.spans(vp, watermark, m.fromNs, m.toNs)
+            if (sp.size != 1) continue
+            val s = sp[0]
+            if (!s.startVisible || !s.endVisible) continue
+            val tw = smallText.measureText(m.text)
+            if (s.x1 - s.x0 - tw < 4f) continue
+            canvas.drawText(m.text, ((s.x0 + s.x1) / 2.0).toFloat() - tw / 2f, y, smallText)
         }
     }
 

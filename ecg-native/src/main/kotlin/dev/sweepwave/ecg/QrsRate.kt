@@ -33,6 +33,24 @@ private fun AnnotationState.centreMeasured(window: Int): List<IntervalValue.Meas
     regions.filter { it.window == window && it.wave == Wave.QRS }
         .mapNotNull { measureBeat(BeatRef(run, window, it.onsetNs), Interval.CENTRE) as? IntervalValue.Measured }
 
+/** One measured QRS centre value for the axis row: [fromNs] and [toNs] are
+ * the centres of the two QRS regions, [text] is the interval in whole
+ * milliseconds, half up, digits only. */
+data class CentreMark(val fromNs: Long, val toNs: Long, val text: String)
+
+/** Every measured CENTRE value of every ANALYSED window in time order, from
+ * [measureBeat]; no second interval rule. */
+fun AnnotationState.centreMarks(): List<CentreMark> {
+    val out = ArrayList<CentreMark>()
+    for (k in 0 until windowCount) {
+        for (m in centreMeasured(k)) {
+            out.add(CentreMark(m.fromNs, m.toNs,
+                Math.floorDiv(m.ns + 500_000L, 1_000_000L).toString()))
+        }
+    }
+    return out
+}
+
 /** The window rate, rule 2 of the document. Integer arithmetic only. */
 fun AnnotationState.windowRate(run: Long, window: Int): RateValue {
     require(window in 0 until windowCount) { "window $window of $windowCount" }
@@ -55,11 +73,7 @@ fun AnnotationState.windowRate(run: Long, window: Int): RateValue {
  * is settled. Exactly 12 s of age is not stale, 1 ns more is. Restart
  * clears everything, so a restarted state has no settled window. */
 fun AnnotationState.latestRate(playheadNs: Long): RateValue {
-    var latest = -1
-    for (k in 0 until windowCount) {
-        val state = coverage.firstOrNull { it.window == k }?.state ?: continue
-        if (state != Coverage.PENDING) latest = k
-    }
+    val latest = newestSettled()
     if (latest < 0) return RateValue.NoRateValue(NoRate.NOT_ANALYSED, Coverage.PENDING)
     if (playheadNs - (windowStartNs(latest) + OWNED_TO_NS) > MAX_RESULT_AGE_NS) {
         val analysed = coverage.firstOrNull { it.window == latest }?.state == Coverage.ANALYSED
@@ -68,6 +82,26 @@ fun AnnotationState.latestRate(playheadNs: Long): RateValue {
             if (analysed) intervals.size else null, if (analysed) intervals.sum() else null)
     }
     return windowRate(run, latest)
+}
+
+/** The newest settled (not PENDING) window index, or -1 without one; the
+ * single rule behind [latestRate] and [latestRateStaleNs]. */
+private fun AnnotationState.newestSettled(): Int {
+    var latest = -1
+    for (k in 0 until windowCount) {
+        val state = coverage.firstOrNull { it.window == k }?.state ?: continue
+        if (state != Coverage.PENDING) latest = k
+    }
+    return latest
+}
+
+/** The last playhead time at which [latestRate] is not STALE for the newest
+ * settled window: its owned span end plus MAX_RESULT_AGE_NS; null without a
+ * settled window. */
+fun AnnotationState.latestRateStaleNs(): Long? {
+    val latest = newestSettled()
+    if (latest < 0) return null
+    return windowStartNs(latest) + OWNED_TO_NS + MAX_RESULT_AGE_NS
 }
 
 /** The QRS centre timing change of one run: number of measured intervals,

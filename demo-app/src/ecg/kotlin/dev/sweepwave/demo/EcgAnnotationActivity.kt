@@ -15,6 +15,7 @@ import android.view.PixelCopy
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Switch
@@ -34,18 +35,24 @@ import dev.sweepwave.ecg.IntervalValue
 import dev.sweepwave.ecg.Wave
 import dev.sweepwave.ecg.WaveRegion
 import dev.sweepwave.ecg.WindowOutcome
+import dev.sweepwave.ecg.bandText
 import dev.sweepwave.ecg.beatOf
 import dev.sweepwave.ecg.beatText
+import dev.sweepwave.ecg.centreMarks
 import dev.sweepwave.ecg.dueWindows
 import dev.sweepwave.ecg.emptyTapText
 import dev.sweepwave.ecg.intervalLines
 import dev.sweepwave.ecg.intervalsCsv
 import dev.sweepwave.ecg.isSettled
+import dev.sweepwave.ecg.latestRateStaleNs
 import dev.sweepwave.ecg.measureBeat
 import dev.sweepwave.ecg.noBeatText
+import dev.sweepwave.ecg.rateInfoText
+import dev.sweepwave.ecg.ratesCsv
 import dev.sweepwave.ecg.regionText
 import dev.sweepwave.ecg.regionsCsv
 import dev.sweepwave.ecg.shown
+import dev.sweepwave.ecg.spreadCsv
 import dev.sweepwave.poc.analysis.EcgWindow
 import dev.sweepwave.poc.analysis.EcgWindowPreparer
 import dev.sweepwave.poc.analysis.RejectedEcgWindow
@@ -69,6 +76,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class EcgAnnotationActivity : Activity() {
     private lateinit var info: TextView
     private lateinit var regionInfo: TextView
+    private lateinit var rateInfo: TextView
     private lateinit var view: EcgAnnotationView
     private lateinit var seek: SeekBar
     private lateinit var showSwitch: Switch
@@ -125,6 +133,9 @@ class EcgAnnotationActivity : Activity() {
     private var selected: BeatRef? = null
     private var selectedRegion: WaveRegion? = null
     private var statusLine = "" // UI thread only; the last line of info, always reserved so the view height never changes.
+    // UI thread only; set by publish(), read by frame(): the one stale-rate comparison per frame.
+    private var rateStaleAtNs = -1L
+    private var rateStaleDone = true
     private val finished = AtomicBoolean(false)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -176,7 +187,13 @@ class EcgAnnotationActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.fitsSystemWindows = true
         info = TextView(this); root.addView(info)
-        regionInfo = TextView(this); regionInfo.setLines(7); root.addView(regionInfo) // Region (3) + beat (4) lines, so that a tap does not change the height of the view.
+        // Region (3) + beat (4) lines and the rate info (3 lines) share one reserved height, so neither a tap nor the rate changes the height of the view.
+        regionInfo = TextView(this); regionInfo.setLines(7)
+        rateInfo = TextView(this); rateInfo.setLines(7)
+        val regionRow = FrameLayout(this)
+        regionRow.addView(regionInfo, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        regionRow.addView(rateInfo, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(regionRow)
         view = EcgAnnotationView(this)
         root.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         showSwitch = Switch(this)
@@ -184,7 +201,7 @@ class EcgAnnotationActivity : Activity() {
         showSwitch.isChecked = annotationsOn
         showSwitch.setOnCheckedChangeListener { _, checked -> // Display only, no inference.
             touch(); annotationsOn = checked; clearSelection()
-            view.shown = state?.shown(annotationsOn) ?: view.shown
+            publish()
             view.invalidate(); showState()
         }
         root.addView(showSwitch)
@@ -218,23 +235,51 @@ class EcgAnnotationActivity : Activity() {
         view.onRegionTap = { region, timeNs -> select(region, timeNs) }
         showState()
     }
+    /** The one path for the region text: rateInfo is VISIBLE only when
+     * regionInfo has no text, otherwise INVISIBLE. */
+    private fun setRegionText(text: String) {
+        regionInfo.text = text
+        rateInfo.visibility = if (text.isEmpty()) View.VISIBLE else View.INVISIBLE
+    }
+    /** The single screen update from the current state and playhead: shown,
+     * band texts, centre marks and rateInfo. Annotations off: everything
+     * empty. Also (re)arms the one stale-rate comparison of the frames. */
+    private fun publish() {
+        val st = state
+        if (!annotationsOn || st == null) {
+            view.shown = st?.shown(false) ?: view.shown
+            view.bandTexts = emptyMap()
+            view.centreMarks = emptyList()
+            rateInfo.text = ""
+            rateStaleAtNs = -1L
+            rateStaleDone = true
+        } else {
+            view.shown = st.shown(true)
+            view.bandTexts = st.coverage.filter { it.window != null }.associate { it.window!! to bandText(it, st) }
+            view.centreMarks = st.centreMarks()
+            rateInfo.text = rateInfoText(st, playhead)
+            rateStaleAtNs = st.latestRateStaleNs() ?: -1L
+            rateStaleDone = false
+        }
+        setRegionText(regionInfo.text.toString())
+    }
     /** The single tap path, UI thread only: off, nothing, region without beat, or a selected beat. */
     private fun select(region: WaveRegion?, timeNs: Long?) {
         val s = strip ?: return
         val st = state ?: return
-        if (!annotationsOn) { clearSelection(); regionInfo.text = "annotations off"; return }
-        if (region == null) { clearSelection(); regionInfo.text = emptyTapText(st, timeNs); return }
+        if (!annotationsOn) { clearSelection(); setRegionText("annotations off"); return }
+        if (region == null) { clearSelection(); setRegionText(emptyTapText(st, timeNs)); return }
         val beat = st.beatOf(region)
-        if (beat == null) { clearSelection(); regionInfo.text = regionText(region) + "\n" + noBeatText(region); return }
+        if (beat == null) { clearSelection(); setRegionText(regionText(region) + "\n" + noBeatText(region)); return }
         selected = beat; selectedRegion = region
-        regionInfo.text = regionText(region) + "\n" + beatText(st, beat, s.reference)
+        setRegionText(regionText(region) + "\n" + beatText(st, beat, s.reference))
         view.selectedLines = intervalLines(st, beat)
         view.invalidate()
     }
     private fun clearSelection() {
         selected = null; selectedRegion = null
         view.selectedLines = emptyList()
-        regionInfo.text = ""
+        setRegionText("")
         view.invalidate()
     }
     /** After a window result changed the state: show the selected region again from the new state. */
@@ -273,7 +318,7 @@ class EcgAnnotationActivity : Activity() {
         try {
             reportDir = getExternalFilesDir("ecg")
             if (reportDir == null) throw IllegalStateException("getExternalFilesDir returned null")
-            for (name in arrayOf(".json", "-regions.csv", "-intervals.csv", "-sweep.png", "-scroll.png", "-tap.png", "-off.png")) File(reportDir!!, "annot-$runId$name").delete()
+            for (name in arrayOf(".json", "-regions.csv", "-intervals.csv", "-rates.csv", "-spread.csv", "-sweep.png", "-scroll.png", "-tap.png", "-off.png")) File(reportDir!!, "annot-$runId$name").delete()
             strip = DemoStrips.load(stripId) { assets.open(it).readBytes() }
             if (analysisOn) openCodec() // Analysis off: EcgCodec is never touched at all.
         } catch (e: Throwable) {
@@ -289,7 +334,7 @@ class EcgAnnotationActivity : Activity() {
         submitted = 0; playhead = 0L
         startNs = System.nanoTime(); lastFrameNs = 0L
         view.strip = s
-        view.shown = state!!.shown(annotationsOn)
+        publish()
         view.runActive = true
         view.mode = ViewMode.SWEEP
         view.durationNs = 10_000_000_000L
@@ -315,7 +360,7 @@ class EcgAnnotationActivity : Activity() {
         finished.set(false)
         view.runActive = true
         view.measuring = false
-        view.shown = state!!.shown(annotationsOn)
+        publish()
         seek.visibility = View.INVISIBLE
         showState()
         choreographer.postFrameCallback(frameCallback)
@@ -344,12 +389,16 @@ class EcgAnnotationActivity : Activity() {
                     }
                 }
                 state = cur
-                view.shown = cur.shown(annotationsOn)
+                publish()
                 submitted = due.last + 1
                 if (changed) reselect() // A beat is measured again after the Failed settlement.
             }
         }
         val now = state ?: return
+        if (rateStaleAtNs >= 0 && !rateStaleDone && ph > rateStaleAtNs) {
+            rateInfo.text = rateInfoText(now, ph) // The one rate calculation in a frame, once per publish.
+            rateStaleDone = true
+        }
         if (ph >= st.endNs && (!analysisOn || isSettled(now))) endRun("OK", "")
         else if (ph - st.endNs > 15_000_000_000L) endRun("INCOMPLETE", "not settled 15 s after endNs")
     }
@@ -378,7 +427,7 @@ class EcgAnnotationActivity : Activity() {
             if (finished.get()) return@post
             val st = state ?: return@post
             state = st.settle(run, index, outcome, playhead)
-            view.shown = state!!.shown(annotationsOn)
+            publish()
             view.invalidate()
             if (selectExtra && annotationsOn && run == 1L) {
                 val qrs = state!!.regions.filter { it.wave == Wave.QRS && it.window == index }
@@ -418,6 +467,8 @@ class EcgAnnotationActivity : Activity() {
             val dir = reportDir ?: throw IllegalStateException("no report folder")
             writeText(File(dir, "annot-$runId-regions.csv"), regionsCsv(s.id, st.regions))
             writeText(File(dir, "annot-$runId-intervals.csv"), intervalsCsv(s.id, st, s.reference))
+            writeText(File(dir, "annot-$runId-rates.csv"), ratesCsv(s.id, st))
+            writeText(File(dir, "annot-$runId-spread.csv"), spreadCsv(s.id, st))
             val visible = status != "INTERRUPTED" // No window to copy after onStop.
             if (visible) { waitFrames(); copyWindowPng(File(dir, "annot-$runId-sweep.png")) }
             if (visible && shotAtMs >= 0) {
@@ -529,17 +580,22 @@ class EcgAnnotationActivity : Activity() {
                 val y = onUi { view.height / 2f }
                 tap(view, x, y)
             }
-            fun record(e: JSONObject, expected: String, expectedLines: Int, okMore: (Boolean) -> Boolean = { true }) {
+            fun record(e: JSONObject, expected: String, expectedLines: Int,
+                       okMore: (Boolean) -> Boolean = { true },
+                       rateOk: (JSONObject) -> Boolean = { true }) {
                 val text = onUi { regionInfo.text.toString() }
                 val lines = onUi { view.selectedLines.size }
                 val h = onUi { view.height }
                 val annot = onUi { annotationsOn }
                 val mv = onUi { view.strip?.let { it.minMv to it.maxMv } }
+                val rateText = onUi { rateInfo.text.toString() }
+                val rateVisible = onUi { rateInfo.visibility == View.VISIBLE }
                 e.put("expected", expected).put("text", text).put("lines", lines)
                     .put("view_height", h).put("annotations_on", annot)
+                    .put("rate_text", rateText).put("rate_visible", rateVisible)
                     .put("min_mv", mv?.first ?: JSONObject.NULL).put("max_mv", mv?.second ?: JSONObject.NULL)
                 e.put("ok", text == expected && lines == expectedLines && h == baseHeight
-                    && mv == mvBase && okMore(annot))
+                    && mv == mvBase && okMore(annot) && rateOk(e))
             }
             fun step(name: String, body: (JSONObject) -> Unit) {
                 val e = JSONObject().put("step", name)
@@ -554,20 +610,23 @@ class EcgAnnotationActivity : Activity() {
                 if (pRegion == null) { e.put("skipped", "no place found"); return@step }
                 val b = st.beatOf(pRegion) ?: throw IllegalStateException("no beat for the region")
                 tapAt((pRegion.onsetNs + pRegion.offsetNs) / 2)
-                record(e, regionText(pRegion) + "\n" + beatText(st, b, s.reference), intervalLines(st, b).size)
+                record(e, regionText(pRegion) + "\n" + beatText(st, b, s.reference), intervalLines(st, b).size,
+                    rateOk = { !it.optBoolean("rate_visible") })
             }
             step("QRS") { e ->
                 if (qrsRegion == null) { e.put("skipped", "no place found"); return@step }
                 val b = st.beatOf(qrsRegion) ?: throw IllegalStateException("no beat for the region")
                 tapAt((qrsRegion.onsetNs + qrsRegion.offsetNs) / 2)
                 copyWindowPng(File(dir, "annot-$runId-tap.png"))
-                record(e, regionText(qrsRegion) + "\n" + beatText(st, b, s.reference), intervalLines(st, b).size)
+                record(e, regionText(qrsRegion) + "\n" + beatText(st, b, s.reference), intervalLines(st, b).size,
+                    rateOk = { !it.optBoolean("rate_visible") })
             }
             step("T") { e ->
                 if (tRegion == null) { e.put("skipped", "no place found"); return@step }
                 val b = st.beatOf(tRegion) ?: throw IllegalStateException("no beat for the region")
                 tapAt((tRegion.onsetNs + tRegion.offsetNs) / 2)
-                record(e, regionText(tRegion) + "\n" + beatText(st, b, s.reference), intervalLines(st, b).size)
+                record(e, regionText(tRegion) + "\n" + beatText(st, b, s.reference), intervalLines(st, b).size,
+                    rateOk = { !it.optBoolean("rate_visible") })
             }
             step("empty") { e ->
                 if (emptyMid < 0) { e.put("skipped", "no place found"); return@step }
@@ -588,13 +647,14 @@ class EcgAnnotationActivity : Activity() {
                 val sw = onUi { showSwitch.width to showSwitch.height }
                 tap(showSwitch, sw.first / 2f, sw.second / 2f)
                 copyWindowPng(File(dir, "annot-$runId-off.png"))
-                record(e, "", 0) { annot -> !annot && linesBefore == qrsLines && textBefore.isNotEmpty() }
+                record(e, "", 0, { annot -> !annot && linesBefore == qrsLines && textBefore.isNotEmpty() },
+                    rateOk = { it.optString("rate_text").isEmpty() })
             }
             step("on") { e ->
                 if (qrsMid == null) { e.put("skipped", "no place found"); return@step }
                 val sw = onUi { showSwitch.width to showSwitch.height }
                 tap(showSwitch, sw.first / 2f, sw.second / 2f)
-                record(e, "", 0) { annot -> annot }
+                record(e, "", 0, { annot -> annot })
             }
             step("restart") { e ->
                 if (qrsMid == null) { e.put("skipped", "no place found"); return@step }
@@ -605,9 +665,9 @@ class EcgAnnotationActivity : Activity() {
                 e.put("lines_before", linesBefore).put("text_before", textBefore)
                 val rb = onUi { restartButton.width to restartButton.height }
                 tap(restartButton, rb.first / 2f, rb.second / 2f)
-                record(e, "", 0) { _ ->
+                record(e, "", 0, { _ ->
                     (onUi { state?.run } ?: -1L) > st.run && linesBefore == qrsLines && textBefore.isNotEmpty()
-                }
+                }, rateOk = { it.optString("rate_text").contains("not analysed PENDING") })
             }
         } finally {
             scripting = false
@@ -662,6 +722,8 @@ class EcgAnnotationActivity : Activity() {
             .put("select", selectExtra).put("selections", selections)
             .put("touched", touched).put("scripted_touches", scriptedTouches)
             .put("interaction", interaction ?: JSONObject.NULL)
+            .put("rate_text", onUi { rateInfo.text.toString() })
+            .put("view_height", onUi { view.height })
             .put("status", status).put("detail", detail)
         writeText(File(dir, "annot-$runId.json"), report.toString()) // json LAST.
     }

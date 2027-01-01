@@ -183,6 +183,28 @@ fun latestRateText(state: AnnotationState, playheadNs: Long): String {
     }
 }
 
+/** The accuracy-check sentence: the document says the screen text says so
+ * when a limit fails. */
+const val RATE_CHECK_TEXT =
+    "The accuracy check of the QRS rate failed (limit B3). Experimental, not for diagnosis."
+
+/** The rate info block: the latest rate line, the timing change line, then
+ * [RATE_CHECK_TEXT]. */
+fun rateInfoText(state: AnnotationState, playheadNs: Long): String =
+    latestRateText(state, playheadNs) + "\n" + spreadText(state) + "\n" + RATE_CHECK_TEXT
+
+/** One coverage band label: the coverage text; an ANALYSED span with a
+ * window also carries the window rate. */
+fun bandText(span: CoverageSpan, state: AnnotationState): String = coverageText(span) +
+    (if (span.state == Coverage.ANALYSED && span.window != null)
+        ", " + bandRateText(state.windowRate(state.run, span.window)) else "")
+
+/** The rates CSV: the header, then the rows. */
+fun ratesCsv(id: String, state: AnnotationState): String = RATES_HEADER + "\n" + rateRows(id, state)
+
+/** The spread CSV: the header, then the row. */
+fun spreadCsv(id: String, state: AnnotationState): String = SPREAD_HEADER + "\n" + spreadRow(id, state)
+
 /** One line: the QRS centre timing change, named "not HRV". Whole ms,
  * half up. */
 fun spreadText(state: AnnotationState): String {
