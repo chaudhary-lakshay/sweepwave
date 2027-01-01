@@ -168,7 +168,7 @@ Only 24AC00052B6A and dev.sweepwave.demo.benchmark; if it is not attached, this 
 
 ## Device results (24AC00052B6A, 2027-01-01, build b1d29ba)
 
-Package dev.sweepwave.demo.benchmark only, battery 58%, 28.6 to 28.8 C. Five runs of strip A and one of strip B, all with status OK and no real touch. An earlier trial on strip B with the first version of the screen failed the Restart step: the view became 30 px higher because the seek bar was hidden during a run. Reading the code showed a second jump, a status line that the next switch change removed. Both spaces are now always reserved; the runs below are from the corrected build.
+Package dev.sweepwave.demo.benchmark only, battery 58%, 28.6 to 28.8 C. Five runs of strip A and one of strip B, all with status OK. No real touch on a control was recorded; taps on the trace itself are not counted in the report. An earlier trial on strip B with the first version of the screen failed the Restart step: the view became 30 px higher because the seek bar was hidden during a run. Reading the code showed a second jump, a status line that the next switch change removed. Both spaces are now always reserved; the runs below are from the corrected build.
 
 | Check | Result | |
 |---|---|---|
@@ -180,7 +180,7 @@ Package dev.sweepwave.demo.benchmark only, battery 58%, 28.6 to 28.8 C. Five run
 | Interaction, strip A | 8 of 8 steps: P, QRS, T, empty place, rejected span, switch off, switch on, Restart | pass |
 | Interaction, strip B | 7 of 7 steps; it has no rejected span, so that step was skipped | pass |
 
-In each step the text and the number of lines were as expected, and the view height (1122 px) and the value range did not change. The touches were sent by the app itself. **Nobody has used this screen by hand in this check.**
+In each step the text and the number of lines were as expected, and the view height (1122 px) and the value range did not change. The touches were sent by the app itself. **Nobody has used this screen by hand in this check.** All scripted taps were made after the run, in scroll mode at 5 s; taps in sweep mode or during a run were not tested.
 
 Trace geometry: in the pictures of strip A with a selected beat and with annotations off, the trace has the same pixels in every column without a region colour. In coloured columns 96 of about 13,400 dark pixels cross the darkness limit of the comparison, because their soft edge lies on a coloured background; none moved.
 
