@@ -1,6 +1,6 @@
 # QRS comparator: event time of ventricular beats and false events in motion noise. Frozen protocol
 
-Status: frozen by the commit that adds this file, before any code or experiment of this milestone. Results are added later in their own sections. No rule, record or limit changes after that.
+Status: frozen in commit dfd8899, before any code or experiment of this milestone. Results were added later in their own sections; no rule, record or limit was changed. **Result: both stages failed their limits. Nothing was adopted and the original detector stays.**
 
 Offline research tool only, as in docs/ecg-qrs-comparator.md. No app, Kotlin, device, screen, count or label. Not for diagnosis.
 
@@ -138,3 +138,102 @@ N3 removes only 6% of the false events. The model has 133.7 per hour at 12 dB an
 T1 and T3 do remove the shift of the median (219, 221, 233: from +36, +36, -37 ms to within 4 ms) and help record 111. But in 213 and 214 the largest V errors grow, and the rule looks at the worst record. There is no second round and the rule is not changed afterwards.
 
 So in the final run "time only" is the original and "both" is N3. The time limits then measure the original detector, on set C for the first time on independent records.
+
+# Result of the final run (sets B, C and D, once)
+
+**Both stages failed. Nothing is adopted; the offline comparator keeps the original detector.** Event files were hashed before scoring. "Time only" is the original file and "both" is the N3 file, because T0 was kept.
+
+| Limit | Set | Result | |
+|---|---|---|---|
+| T-a | B, seen | 109: 95% within 118 ms; 119: median +72, 95% 79 ms; 208: median +87, 95% 94 ms; limits 20 and 50 ms. The other 7 records pass | **fail** |
+| T-b | B, seen | 109: N 95% within 49 ms; limit 25 | **fail** |
+| T-c | C, independent | 95% within 24 ms (limit 25), 3 of 902 events more than 50 ms off (limit 2%) | pass, 1 ms below the limit |
+| T-d | C, independent | 54 wide beats, 95% within 76 ms; limit 50. Model 35 ms | **fail** |
+| M-a | B, seen | false per hour 217 against 112 at 12 dB, 512 against 326 at 6 dB | **fail** |
+| M-b | B, seen | 101 and 114 below 0.90; 101, 106, 118, 119 and 220 more than 0.02 below the model | **fail** |
+| M-c | D, new ECG, known noise | 369 against 179 per hour. N3 removed no event here | **fail** |
+| G-a | B | time: pass. Rejection: in 109 it loses 1 of 37 V beats (0.027, limit 0.02) | pass / **fail** |
+| G-b | B | time: pass. Rejection: V sensitivity at 6 dB falls by 0.046 (limit 0.02) | pass / **fail** |
+| G-c | B | coverage falls by at most 0.0030 (limit 0.005); same windows in all files | pass |
+| G-d | C | sensitivity and PPV 1.000 | pass |
+| G-e | | original hash as before, second run the same, reviewer's program 0 differences in counts and time errors in all 20 files, 2.2 ms per window with the N3 stage on (95th percentile, Python, desktop) | pass |
+
+| Set | Method | Sensitivity | V sensitivity | PPV | False per hour | Coverage, refused windows too | Coverage V |
+|---|---|---|---|---|---|---|---|
+| B unmixed | original | 0.9995 | 0.9972 | 0.9996 | 2.1 | 0.9529 | 0.8473 |
+| B unmixed | N3 | 0.9991 | 0.9936 | 0.9996 | 1.8 | 0.9526 | 0.8443 |
+| B unmixed | model, merged | 0.9786 | 0.7531 | 0.9996 | 1.9 | 0.9330 | 0.6400 |
+| B 12 dB | original | 0.9994 | 0.9968 | 0.9562 | 219.3 | 0.7105 | 0.5497 |
+| B 12 dB | N3 | 0.9979 | 0.9773 | 0.9565 | 217.3 | 0.7094 | 0.5390 |
+| B 12 dB | model, merged | 0.9942 | 0.9341 | 0.9770 | 112.2 | 0.7068 | 0.5152 |
+| B 6 dB | original | 0.9986 | 0.9877 | 0.8929 | 550.1 | 0.2505 | 0.1918 |
+| B 6 dB | N3 | 0.9951 | 0.9417 | 0.8993 | 511.9 | 0.2497 | 0.1828 |
+| B 6 dB | model, merged | 0.9931 | 0.9294 | 0.9333 | 326.0 | 0.2491 | 0.1805 |
+| C | original | 1.0000 | - | 1.0000 | 0.0 | 0.8648 | - |
+| C | N3 | 1.0000 | - | 1.0000 | 0.0 | 0.8648 | - |
+| C | model, merged | 1.0000 | - | 1.0000 | 0.0 | 0.8648 | - |
+| D | original | 1.0000 | - | 0.9156 | 369.2 | 0.7488 | - |
+| D | N3 | 1.0000 | - | 0.9156 | 369.2 | 0.7488 | - |
+| D | model, merged | 1.0000 | - | 0.9570 | 179.5 | 0.7488 | - |
+
+Per record of B. Time errors are median / 95% absolute in ms, unmixed; PPV in % as original / N3 / model.
+
+| Record | V beats | V: detector | V: model | N 95%: detector / model | V found: original / N3 | PPV 12 dB | PPV 6 dB |
+|---|---|---|---|---|---|---|---|
+| 101 | 0 | - | - | 2 / 7 | 0 / 0 | 83.5 / 83.5 / 89.4 | 75.0 / 76.2 / 85.0 |
+| 106 | 409 | 0 / 45 | -5 / 25 | 2 / 5 | 409 / 409 | 93.8 / 93.8 / 98.8 | 85.5 / 85.8 / 93.3 |
+| 109 | 37 | -0 / 118 | -13 / 69 | 49 / 7 | 37 / 36 | 100.0 / 100.0 / 100.0 | 97.6 / 98.0 / 100.0 |
+| 114 | 43 | 0 / 2 | -3 / 24 | 2 / 13 | 43 / 43 | 89.2 / 89.3 / 86.9 | 71.8 / 73.0 / 72.3 |
+| 116 | 108 | 0 / 38 | -41 / 65 | 2 / 6 | 108 / 108 | 97.8 / 97.8 / 99.7 | 98.8 / 98.8 / 100.0 |
+| 118 | 15 | 1 / 45 | 1 / 67 | 2 / 12 | 15 / 15 | 97.2 / 97.3 / 99.9 | 93.2 / 93.9 / 99.2 |
+| 119 | 443 | 72 / 79 | 1 / 17 | 2 / 5 | 443 / 443 | 90.7 / 90.8 / 97.8 | 86.2 / 87.1 / 96.5 |
+| 203 | 286 | -0 / 49 | -5 / 59 | 2 / 17 | 280 / 276 | 97.9 / 98.0 / 99.1 | 94.4 / 95.2 / 97.4 |
+| 205 | 32 | -0 / 38 | -8 / 40 | 2 / 4 | 32 / 32 | 99.9 / 99.9 / 99.9 | 99.4 / 99.4 / 99.4 |
+| 208 | 852 | 87 / 94 | 2 / 29 | 4 / 5 | 851 / 846 | 99.0 / 99.0 / 99.9 | 98.6 / 98.9 / 99.3 |
+| 209 | 1 | 37 / 37 | - | 2 / 7 | 1 / 1 | 100.0 / 100.0 / 99.8 | 99.2 / 99.2 / 99.6 |
+| 215 | 164 | 0 / 38 | -3 / 24 | 2 / 11 | 164 / 164 | 100.0 / 100.0 / 100.0 | 100.0 / 100.0 / 100.0 |
+| 220 | 0 | - | - | 2 / 6 | 0 / 0 | 90.1 / 90.1 / 96.9 | 83.3 / 84.9 / 94.7 |
+| 223 | 421 | 0 / 39 | -3 / 44 | 2 / 16 | 420 / 420 | 99.2 / 99.2 / 100.0 | 98.7 / 98.7 / 98.7 |
+
+Windows:
+
+| Set | Accepted and refused |
+|---|---|
+| B unmixed | 4031 ACCEPTED, 24 BASELINE_UNSTABLE, 5 CLIPPED, 140 MOTION |
+| B 12 dB | 1535 ACCEPTED, 12 BASELINE_UNSTABLE, 539 MOTION |
+| B 6 dB | 565 ACCEPTED, 118 BASELINE_UNSTABLE, 1400 MOTION, 3 RANGE_TOO_LARGE |
+| C | 136 ACCEPTED, 5 CLIPPED, 18 MOTION |
+| D | 119 ACCEPTED, 40 MOTION |
+
+Mixing noise into set C makes the gate accept 5 windows that it refuses without noise (1 MOTION, 4 CLIPPED), and refuse 22 others. So C and D are not the same windows.
+
+LUDB set C, original detector against the model: 95% of the time errors within 24 against 16 ms, largest 88 against 71 ms; wide beats median 2 against 8 ms. Five paced records (not in the limits): 4 of 11 events more than 50 ms off, model 2. The six records with extrasystoles that are not paced: 33 beats, all found, 1 more than 50 ms off; these beats have no label.
+
+# What this shows
+
+- **Independent part (set C):** the original detector found all 902 beats in analysed windows with no false event. No narrow beat is more than 50 ms off; 3 of the 54 wide ones are, and these three decide T-d. This is the first check on records that we had not seen. The model saw these records in training, so its better time there may be flattered.
+- **V beats:** still only exploratory, because every record with V labels here was seen before.
+- **Motion noise:** N3 is not a solution. It removes 1% of the false events at 12 dB and 7% at 6 dB on B, none on D, and costs V beats.
+- On the development records every rule that removed clearly more false events also removed more V beats than allowed. With amplitude and flank rules alone there was no allowed setting near the model.
+- T1 and T3 took away the median shift on the development records but were not chosen and were not run on B, C or D. Whether they would help there is unknown.
+
+# Limits of this work
+
+- One lead, two databases, adults; one recording of motion noise, heard before; LUDB gives one scored window of 6 s per record.
+- 5% of the beats and 15% of the V beats of B are in refused windows or missed. This did not change.
+- "Time error" compares with the annotation mark. An event time is not an R peak, and no class, interval or diagnosis follows from it.
+- Sets B, C and D are now all seen. A new attempt on time or noise needs new public records with beat labels; that is a download and needs the user's approval.
+- The reviewer's program is not in the repository.
+
+| Event file | SHA256 |
+|---|---|
+| b_em_p06_orig | fe41279ec4ce72ba368a9b57cb6c8bc9c3018df6a4051c28d93498aa69c70aa7 |
+| b_em_p06_rej | d1df3b18c64c23d87704cc9ee8edea1eef242ad31eaf091a1117893cb9440972 |
+| b_em_p12_orig | eee1daa7f3ec6c6a76966fa93fed446636d061db06172d3fe7181b20da7f0f6c |
+| b_em_p12_rej | 829581ab1222ee0f2e50cb604f46054a3a9f3f89638954f479d3f812897395c7 |
+| b_none_orig | 96b77096c5f485b9a1431353d738674844a68f8ae25d3f858cda80d4a5de180e |
+| b_none_rej | c46c2d22e0e27ce2ce3891232c6b8e41cb5dd18d14f4de7e520175fcc2022f82 |
+| c_orig | c22a9a01220c9fcddf345db9703644d9b8578cdaeaa2dcbf20002f88580d1d04 |
+| c_rej | c22a9a01220c9fcddf345db9703644d9b8578cdaeaa2dcbf20002f88580d1d04 |
+| d_orig | 87f3d24282dd19fa21f391f2d12fea193f139a8fd9ea4737e6906a5356b03624 |
+| d_rej | 87f3d24282dd19fa21f391f2d12fea193f139a8fd9ea4737e6906a5356b03624 |
