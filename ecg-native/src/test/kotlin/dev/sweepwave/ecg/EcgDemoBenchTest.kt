@@ -176,6 +176,93 @@ class EcgDemoBenchTest {
             outFile.readLines())
     }
 
+    // --- intervals -----------------------------------------------------------
+
+    /** regionSetup plus a record with T, P, QRS, T in window 0; returns
+     * the folders. The rows: PR 1_600_000_000, QRS 200_000_000, QT and
+     * CENTRE SPAN_EDGE (the T is last; no second QRS). */
+    private fun intervalSetup(tag: String): Triple<File, File, File> {
+        val a = IntArray(5000)
+        for (i in 1000..1050) a[i] = 3
+        for (i in 1200..1300) a[i] = 1
+        for (i in 2000..2100) a[i] = 2
+        for (i in 3000..3100) a[i] = 3
+        return regionSetup(a, tag)
+    }
+
+    @Test
+    fun intervalsWithoutReferenceCsv() {
+        val (inDir, prepared, clsDir) = intervalSetup("i0")
+        val outFile = tmp.newFile("i0.csv")
+        val (settled, rows) = EcgDemoBench.intervals(inDir, prepared, clsDir, outFile)
+        assertEquals(2, settled)
+        assertEquals(4, rows)
+        assertEquals(
+            "id,window,qrs_onset_ns,interval,value_ns,reason,ref_ns,ref_reason\n" +
+                "rec,0,4000000000,PR,1600000000,,,NO_REFERENCE\n" +
+                "rec,0,4000000000,QRS,200000000,,,NO_REFERENCE\n" +
+                "rec,0,4000000000,QT,,SPAN_EDGE,,NO_REFERENCE\n" +
+                "rec,0,4000000000,CENTRE,,SPAN_EDGE,,NO_REFERENCE\n",
+            outFile.readText())
+    }
+
+    @Test
+    fun intervalsWithReferenceCsv() {
+        val (inDir, prepared, clsDir) = intervalSetup("i1")
+        // A full reference wave; its QRS 3.9e9..4.3e9 covers the model
+        // QRS 4e9..4.2e9 one to one.
+        File(inDir, "reference.csv").writeText(
+            "id,wave,onset_ns,offset_ns\n" +
+                "rec,T,1500000000,1700000000\n" +
+                "rec,P,2300000000,2500000000\n" +
+                "rec,QRS,3900000000,4300000000\n" +
+                "rec,T,5900000000,6300000000\n" +
+                "rec,P,6500000000,6700000000\n")
+        val outFile = tmp.newFile("i1.csv")
+        val (settled, rows) = EcgDemoBench.intervals(inDir, prepared, clsDir, outFile)
+        assertEquals(2, settled)
+        assertEquals(4, rows)
+        // Reference PR 1_600_000_000, QRS 400_000_000, QT 2_400_000_000;
+        // no second reference QRS, so its CENTRE is SPAN_EDGE.
+        assertEquals(
+            "id,window,qrs_onset_ns,interval,value_ns,reason,ref_ns,ref_reason\n" +
+                "rec,0,4000000000,PR,1600000000,,1600000000,\n" +
+                "rec,0,4000000000,QRS,200000000,,400000000,\n" +
+                "rec,0,4000000000,QT,,SPAN_EDGE,2400000000,\n" +
+                "rec,0,4000000000,CENTRE,,SPAN_EDGE,,SPAN_EDGE\n",
+            outFile.readText())
+    }
+
+    @Test
+    fun mainIntervalsPrintsCounts() {
+        val (inDir, prepared, clsDir) = intervalSetup("i2")
+        val outFile = tmp.newFile("i2.csv")
+        EcgDemoBench.main(arrayOf("intervals", inDir.path, prepared.path, clsDir.path, outFile.path))
+        // The file is the same as without a reference.csv.
+        assertEquals(5, outFile.readLines().size)
+    }
+
+    @Test
+    fun referenceCsvRefusals() {
+        fun setupWithReference(tag: String, text: String) {
+            val (inDir, prepared, clsDir) = intervalSetup(tag)
+            File(inDir, "reference.csv").writeText(text)
+            expectRefusal { EcgDemoBench.intervals(inDir, prepared, clsDir, tmp.newFile("$tag-ref.csv")) }
+        }
+        // A wrong header.
+        setupWithReference("rr1", "id,wave,start_ns,end_ns\n")
+        // A malformed row.
+        setupWithReference("rr2", "id,wave,onset_ns,offset_ns\nrec,QRS,100\n")
+        // An unknown wave.
+        setupWithReference("rr3", "id,wave,onset_ns,offset_ns\nrec,R,100,200\n")
+        // Onset after offset.
+        setupWithReference("rr4", "id,wave,onset_ns,offset_ns\nrec,QRS,200,100\n")
+        // An id that is not in the manifest.
+        setupWithReference("rr5", "id,wave,onset_ns,offset_ns\nghost,QRS,100,200\n")
+        // A malformed number.
+        setupWithReference("rr6", "id,wave,onset_ns,offset_ns\nrec,QRS,abc,200\n")
+    }
+
     // --- refusals ------------------------------------------------------------
 
     private fun expectRefusal(block: () -> Unit) {

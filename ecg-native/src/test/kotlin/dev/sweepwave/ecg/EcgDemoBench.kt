@@ -31,9 +31,13 @@ import java.nio.ByteOrder
  * - regions file: header "id,window,wave,onset_ns,offset_ns,cut_start,
  *   cut_end,check".
  *
+ * - reference.csv (optional, IN): header
+ *   "id,wave,onset_ns,offset_ns"; used by "intervals" only.
+ *
  * Usage:
  *   EcgDemoBench prepare IN OUT
  *   EcgDemoBench regions IN PREPARED CLASSES OUTFILE
+ *   EcgDemoBench intervals IN PREPARED CLASSES OUTFILE
  */
 object EcgDemoBench {
 
@@ -50,7 +54,14 @@ object EcgDemoBench {
                 val (settled, regions) = regions(File(args[1]), File(args[2]), File(args[3]), File(args[4]))
                 println("windows=$settled regions=$regions")
             }
-            else -> error("usage: EcgDemoBench prepare IN OUT | regions IN PREPARED CLASSES OUTFILE")
+            "intervals" -> {
+                require(args.size == 5) { "usage: intervals IN PREPARED CLASSES OUTFILE" }
+                val (settled, rows) = intervals(File(args[1]), File(args[2]), File(args[3]), File(args[4]))
+                println("windows=$settled rows=$rows")
+            }
+            else -> error(
+                "usage: EcgDemoBench prepare IN OUT | regions IN PREPARED CLASSES OUTFILE" +
+                    " | intervals IN PREPARED CLASSES OUTFILE")
         }
     }
 
@@ -135,14 +146,16 @@ object EcgDemoBench {
         return windows to accepted
     }
 
-    // --- regions -------------------------------------------------------------
+    // --- shared settle ---------------------------------------------------------
 
-    /** regions IN PREPARED CLASSES OUTFILE: once per manifest record, in
-     * manifest order, settles every row of PREPARED/windows.csv for that
-     * record (Analysed from a slice of CLASSES/ID.cls, or Rejected) with
-     * playheadNs = end of that window, and writes state.regions of every
-     * record to OUTFILE. Returns (settledWindows, regions). */
-    fun regions(inDir: File, preparedDir: File, classesDir: File, outFile: File): Pair<Int, Int> {
+    /** One settled record: its manifest row and settled state. */
+    data class SettledRecord(val meta: ManifestRow, val state: AnnotationState)
+
+    /** Reads and settles every row of PREPARED/windows.csv, in manifest
+     * order (Analysed from a slice of CLASSES/ID.cls, or Rejected) with
+     * playheadNs = end of that window. Returns the records and the number
+     * of settled windows. */
+    private fun settledRecords(inDir: File, preparedDir: File, classesDir: File): Pair<List<SettledRecord>, Int> {
         val manifest = readManifest(inDir)
         val manifestIds = manifest.mapTo(HashSet()) { it.id }
         val rows = readWindowsCsv(File(preparedDir, "windows.csv"))
@@ -151,9 +164,8 @@ object EcgDemoBench {
             require(r.id in manifestIds) { "windows.csv id ${r.id} is not in the manifest" }
             rowsById.getOrPut(r.id) { ArrayList() }.add(r)
         }
-        val out = StringBuilder(REGIONS_HEADER).append('\n')
+        val records = ArrayList<SettledRecord>()
         var settled = 0
-        var regionCount = 0
         for (meta in manifest) {
             val values = readDoubles(File(inDir, "${meta.id}.f64"), meta.sampleCount * 8)
             val snapshot = PrerecordedTrace.ecg(meta.id, values, SampleRate(meta.rateHz))
@@ -164,6 +176,7 @@ object EcgDemoBench {
                 require(state0.windowCount == 0) {
                     "${meta.id}: no rows in windows.csv but windowCount is ${state0.windowCount}"
                 }
+                records += SettledRecord(meta, state0)
                 continue
             }
             require(mine.size == state0.windowCount) {
@@ -208,8 +221,23 @@ object EcgDemoBench {
                 state = state.settle(1, k, outcome, state0.windowStartNs(k) + WINDOW_NS)
                 settled++
             }
-            for (r in state.regions) {
-                out.append(meta.id).append(',')
+            records += SettledRecord(meta, state)
+        }
+        return records to settled
+    }
+
+    // --- regions -------------------------------------------------------------
+
+    /** regions IN PREPARED CLASSES OUTFILE: settles every window and
+     * writes state.regions of every record to OUTFILE. Returns
+     * (settledWindows, regions). */
+    fun regions(inDir: File, preparedDir: File, classesDir: File, outFile: File): Pair<Int, Int> {
+        val (records, settled) = settledRecords(inDir, preparedDir, classesDir)
+        val out = StringBuilder(REGIONS_HEADER).append('\n')
+        var regionCount = 0
+        for (rec in records) {
+            for (r in rec.state.regions) {
+                out.append(rec.meta.id).append(',')
                     .append(r.window).append(',')
                     .append(r.wave.name).append(',')
                     .append(r.onsetNs).append(',')
@@ -222,6 +250,52 @@ object EcgDemoBench {
         }
         outFile.writeText(out.toString())
         return settled to regionCount
+    }
+
+    // --- intervals -----------------------------------------------------------
+
+    /** intervals IN PREPARED CLASSES OUTFILE: settles every window and
+     * writes the interval rows of every record to OUTFILE. Reference
+     * waves come from IN/reference.csv when that file exists, else the
+     * list is empty. Returns (settledWindows, rows). */
+    fun intervals(inDir: File, preparedDir: File, classesDir: File, outFile: File): Pair<Int, Int> {
+        val (records, settled) = settledRecords(inDir, preparedDir, classesDir)
+        val byId = readReference(inDir, records.mapTo(HashSet()) { it.meta.id })
+        val out = StringBuilder(INTERVALS_HEADER).append('\n')
+        var rows = 0
+        for (rec in records) {
+            val text = intervalRows(rec.meta.id, rec.state, byId[rec.meta.id] ?: emptyList())
+            out.append(text)
+            rows += text.count { it == '\n' }
+        }
+        outFile.writeText(out.toString())
+        return settled to rows
+    }
+
+    /** IN/reference.csv of the records in [ids], by id; an absent file is
+     * an empty map. Refuses a wrong header, a malformed row, an unknown
+     * wave, onset after offset and an id that is not in the manifest. */
+    private fun readReference(inDir: File, ids: Set<String>): Map<String, List<ReferenceWave>> {
+        val file = File(inDir, "reference.csv")
+        if (!file.isFile) return emptyMap()
+        val lines = file.readLines().filter { it.isNotBlank() }
+        require(lines.isNotEmpty() && lines[0] == "id,wave,onset_ns,offset_ns") {
+            "${file.path} has the wrong header"
+        }
+        val out = HashMap<String, MutableList<ReferenceWave>>()
+        for (line in lines.drop(1)) {
+            val parts = line.split(",")
+            require(parts.size == 4) { "reference.csv row is malformed: $line" }
+            require(parts[0] in ids) { "reference.csv id ${parts[0]} is not in the manifest" }
+            val wave = Wave.entries.firstOrNull { it.name == parts[1] }
+            require(wave != null) { "unknown wave in reference row: $line" }
+            val onset = parts[2].toLongOrNull()
+            val offset = parts[3].toLongOrNull()
+            require(onset != null && offset != null) { "reference row is malformed: $line" }
+            require(onset <= offset) { "reference row has onset after offset: $line" }
+            out.getOrPut(parts[0]) { ArrayList() } += ReferenceWave(wave, onset, offset)
+        }
+        return out.mapValues { (_, waves) -> waves.sortedBy { it.onsetNs } }
     }
 
     private const val REGIONS_HEADER =
