@@ -1,6 +1,6 @@
 # Experimental ECG annotation demo: design and frozen protocol
 
-Status: design, written before any code and before any LUDB score was computed. Rules, metrics and limits below are not changed after a score is seen.
+Status: the design was frozen (362681f) before any code and before any LUDB score was computed; results are at the end. Rules, metrics and limits below are not changed after a score is seen.
 
 Research demo only. Not for diagnosis. It draws what one pinned model (codec_v7_int8, see docs/offline-ecg-ai.md) says about prerecorded public ECG. There is no live input, no alarm, no PVC or PAC or rhythm label: the beat and rhythm heads are never read.
 
@@ -107,3 +107,29 @@ Four runs of strip A at real speed in sweep mode, with analysis and annotations 
 - D4: with analysis off the codec is never opened.
 
 The regions from the device are compared with the desktop regions for both strips. Differences are reported; Android and desktop output are already known to differ slightly.
+
+## Results: LUDB boundary scoring
+
+One run on 2027-01-01, with the scorer committed before it (9e5a6ba). No rule or limit changed afterwards.
+
+- **R1 passes.** The upstream score over 492 windows (41 records, 12 leads) is 0.8543. The published value is 0.854. The upstream script that built the label cache is not published, so our label edges (onset to offset, both included) are an inference from the other published code. The match supports it.
+- **R2 passes.** The Kotlin and Python regions differ in 0 places.
+- The gate accepted 37 of 41 records. Not scored: 35, 74 and 95 (MOTION), 115 (CLIPPED).
+
+Lead II, 37 records, central [2 s, 8 s) inside the annotated range:
+
+| Boundary (tolerance) | References | Missed | False | Sensitivity | PPV | F1 (95% interval) | Median signed error | Median / P95 absolute error |
+|---|---|---|---|---|---|---|---|---|
+| P onset (50 ms) | 222 | 3 | 23 | 0.986 | 0.905 | 0.944 (0.883 to 0.986) | 0 ms | 4 / 22.2 ms |
+| P offset (50 ms) | 219 | 1 | 21 | 0.995 | 0.912 | 0.952 (0.890 to 0.994) | 0 ms | 6 / 16.3 ms |
+| QRS onset (40 ms) | 240 | 1 | 2 | 0.996 | 0.992 | 0.994 (0.983 to 1.000) | 0 ms | 4 / 18.0 ms |
+| QRS offset (40 ms) | 240 | 6 | 7 | 0.975 | 0.971 | 0.973 (0.935 to 1.000) | 0 ms | 6 / 28.0 ms |
+| T onset (50 ms) | 239 | 4 | 8 | 0.983 | 0.967 | 0.975 (0.944 to 0.996) | 0 ms | 10 / 36.6 ms |
+| T offset (100 ms) | 245 | 3 | 7 | 0.988 | 0.972 | 0.980 (0.949 to 0.998) | 0 ms | 8 / 32.0 ms |
+
+How to read this:
+
+- It is likely to be optimistic. Upstream chose its checkpoints on these 41 records, and the 4 records that our gate refused are left out.
+- P has the most false boundaries: 23 onsets and 21 offsets, about 9% of the P boundaries drawn.
+- It is higher than the R1 value for several possible reasons: one lead, pooled counts, no empty windows counted as 0, and only the middle of accepted windows. The two numbers must not be compared.
+- It covers 10 s resting records at 500 Hz. It says nothing about strip A (MIT-BIH 105), where the regions stay unvalidated.
