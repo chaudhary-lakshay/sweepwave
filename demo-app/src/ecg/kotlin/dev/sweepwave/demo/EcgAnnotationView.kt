@@ -154,13 +154,17 @@ class EcgAnnotationView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun drawCoverage(canvas: Canvas, vp: Viewport, watermark: Long, top: Int, bot: Int) {
         for (span in shown.coverage) {
-            val label = span.window?.let { bandTexts[it] } ?: coverageText(span)
+            val label = span.window?.let { bandTexts[it] }
             // Half-open span: spans(fromNs, toNs - 1); 1 px minimum width; text clipped to its span.
+            // A band text is drawn only when it fully fits its piece (4 px spare);
+            // a cut number is a wrong number, so a piece too narrow falls back
+            // to the clipped coverageText, as spans without a band text always do.
             for (sp in StripGeometry.spans(vp, watermark, span.fromNs, span.toNs - 1)) {
                 val x0 = maxOf(0f, sp.x0.toFloat()); val x1 = maxOf(x0 + 1f, sp.x1.toFloat())
                 canvas.drawRect(x0, top.toFloat(), x1, bot.toFloat(), fillPaint(coverageColors.getValue(span.state)))
                 canvas.save(); canvas.clipRect(x0, top.toFloat(), x1, bot.toFloat())
-                canvas.drawText(label, x0 + 2f, (top + bot + textPaint.textSize) / 2f, textPaint)
+                val text = if (label != null && textPaint.measureText(label) + 4f <= x1 - x0) label else coverageText(span)
+                canvas.drawText(text, x0 + 2f, (top + bot + textPaint.textSize) / 2f, textPaint)
                 canvas.restore()
             }
         }

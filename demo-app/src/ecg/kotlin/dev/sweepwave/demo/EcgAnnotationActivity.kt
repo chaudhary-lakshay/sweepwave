@@ -300,7 +300,9 @@ class EcgAnnotationActivity : Activity() {
             b.append("licence: ").append(s.source.licence).append('\n')
         }
         b.append(if (analysisOn) "analysis on" else "analysis off").append(", ")
-        b.append(if (annotationsOn) "annotations on" else "annotations off")
+        // With annotations on, the rate check result stays on this line, so that it does not
+        // disappear while a beat is selected; same line, no new line, the view height never changes.
+        b.append(if (annotationsOn) "annotations on; QRS rate accuracy check FAILED (limit B3)" else "annotations off")
         b.append('\n').append(statusLine) // Always, even when empty, so the view height never changes.
         info.text = b.toString()
     }
@@ -637,6 +639,37 @@ class EcgAnnotationActivity : Activity() {
                 if (rejectedMid == null) { e.put("skipped", "no rejected span"); return@step }
                 tapAt(rejectedMid)
                 record(e, emptyTapText(st, rejectedMid), 0)
+            }
+            step("sweep") { e ->
+                e.put("mode", "SWEEP")
+                try {
+                    onUi {
+                        view.mode = ViewMode.SWEEP
+                        view.durationNs = 5_000_000_000L
+                        view.invalidate()
+                    }
+                    waitFrames()
+                    val watermark = onUi { minOf(view.playheadNs, s.endNs) } // The sweep watermark of the view.
+                    val density = resources.displayMetrics.density
+                    fun xOf(midNs: Long) = midNs % 5_000_000_000L * viewWidth / 5_000_000_000.0 // The sweep place of a time.
+                    // The last QRS region with a beat, before the watermark and clear of the
+                    // erase band, whose centre x is at least 24 * density px from both edges.
+                    val region = st.regions.lastOrNull { r ->
+                        r.wave == Wave.QRS && st.beatOf(r) != null &&
+                            r.onsetNs > watermark - 4_500_000_000L && r.offsetNs < watermark - 300_000_000L &&
+                            xOf((r.onsetNs + r.offsetNs) / 2) >= 24 * density &&
+                            viewWidth - xOf((r.onsetNs + r.offsetNs) / 2) >= 24 * density
+                    }
+                    if (region == null) { e.put("skipped", "no place found"); return@step }
+                    val b = st.beatOf(region) ?: throw IllegalStateException("no beat for the region")
+                    val mid = (region.onsetNs + region.offsetNs) / 2
+                    tap(view, xOf(mid).toFloat(), onUi { view.height / 2f })
+                    copyWindowPng(File(dir, "annot-$runId-sweeptap.png"))
+                    record(e, regionText(region) + "\n" + beatText(st, b, s.reference), intervalLines(st, b).size,
+                        rateOk = { !it.optBoolean("rate_visible") })
+                } finally {
+                    onUi { view.mode = ViewMode.SCROLL; view.invalidate() } // Also after an error.
+                }
             }
             step("off") { e ->
                 if (qrsMid == null) { e.put("skipped", "no place found"); return@step }
