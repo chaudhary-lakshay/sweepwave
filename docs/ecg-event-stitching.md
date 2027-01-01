@@ -1,0 +1,84 @@
+# ECG event stitching at window boundaries: design and frozen protocol
+
+Experimental engineering work. No clinical claim, no patient data. Nothing here is connected to the renderer, to markers or to alarms.
+
+The commit that adds this file is the freeze. It was pushed before any stitching code was written and before any boundary measurement. Of the stage 2 evaluation records only checksums and .hea header lines had been read.
+
+## Problem
+
+Windows are 10 s long and start every 6 s. Each window owns its central span [start+2 s, start+8 s). Two neighbouring windows can place one beat on opposite sides of their boundary. The beat is then counted twice, or not at all.
+
+## Rule
+
+The boundary is B = start(k)+8 s = start(k+1)+2 s. Windows k and k+1 both see [B-2 s, B+2 s).
+
+1. Observed and unobserved. A window is observed only when its result was accepted by the monitor. Gate-rejected, failed, queue-full, refused and expired windows are unobserved. No released event time lies in the owned span of an unobserved window.
+2. Pairing. When both windows are observed, their events in [B-2 s, B+2 s) are paired one to one: all pairs with distance <= M, ordered by distance, then event order in k, then event order in k+1. Two events of the same window are never paired.
+3. Pair a (from k) and b (from k+1):
+   - a < B <= b: duplicate. a is released, b is suppressed.
+   - b < B <= a: neither window owns its own event. a is released once (recovered). Its time lies in the span of k+1, which is observed.
+   - both on one side of B: the owner's event is released with its own time.
+4. An unpaired event is released by its owner. An unpaired outside event is not released; it is counted.
+5. Two close beats that both windows see stay two events, also when they are closer together than M.
+6. An event of k with a < B is always released. Window k+1 can only change its basis and uncertainty. Events in [B-M, B) are still held until k+1 is settled, so that a released event is final and is never corrected.
+7. Every released event carries: time, source window index, owner index (the span that holds the time), basis and uncertainty.
+   - INTERIOR: outside [B-M, B+M) of both boundaries of its span. Uncertainty unknown (null).
+   - AGREED: inside such a zone and paired. Uncertainty |a-b|. This is the disagreement of two windows, not the error against the true beat.
+   - NOT_AGREED: inside a zone, both windows observed, not paired. Uncertainty null.
+   - NEIGHBOUR_UNOBSERVED: inside a zone, the other window is unobserved or does not exist. Uncertainty null.
+8. Order. Windows are released in index order and events in ascending time. Results may arrive in any order.
+9. Settling. Each index is settled once, by its first outcome. Gate rejection, detector failure, full queue and a refused result settle it at once as unobserved; the monitor's expiry (window end more than 12 s before the watermark) settles the rest. A later outcome of a settled index is ignored, so nothing is released twice.
+10. Ends. The first and last grid window follow from the record coverage, not from the session state. Their outer zones have no neighbour. The first 2 s and the tail after the last owned span stay unobserved.
+11. Restart. STOP, ERROR, a new epoch, close and an internal failure discard every pending event. Nothing is released for an old epoch afterwards.
+12. Delay, in signal time from event to release: at most 8 s + M when the neighbour's result is prompt, and at most 20 s + M always, plus one owner step and the watermark advance of that step. While playback is paused signal time does not advance.
+
+## Data
+
+MIT-BIH Arrhythmia Database 1.0.0 and the em record of the Noise Stress Test Database 1.0.0, as in ecg-signal-quality.md, which also describes lead, mixing, noise split and its weaknesses.
+
+| Set | Records |
+|---|---|
+| Development | 100, 101, 103, 118, 105, 116, 201, 208, 210, 231 |
+| Evaluation, one run | 203, 205, 209, 212, 215, 220, 221, 223, 228, 233 |
+
+- Beats near a boundary are rare on one grid. Every file is therefore cut at 0, 1, 2, 3, 4 and 5 s, which gives six grid phases. Each phase is a separate session. The same beats appear in all six phases, so the cases are not independent samples.
+- Sets: unmixed full records, and em at 12 and 6 dB, all at six phases, for development and for evaluation.
+- Gate: the committed motion gate, which failed its own protocol. Events of windows that are not ACCEPTED are never used.
+- Model: the desktop wheel, as in ecg-signal-quality.md. Event times are multiples of 1 ms and are handled as integers.
+
+## Choice of M
+
+Candidates: 20, 40, 60, 80, 100, 120 and 150 ms, on the unmixed development files at six phases.
+
+- Take the smallest M with zero harmed beats that fixes at least 95% of the duplicates and at least 95% of the lost beats.
+- If there is none, take the M with zero harmed beats that fixes the most cases; on a tie the smallest.
+- If every M harms a beat, take the one with the fewest harmed beats, then the most fixed cases, then the smallest, and report that S3 fails on development data.
+- M is committed and pushed before the evaluation.
+
+## Definitions
+
+- Plain stream: owned events of observed windows, which is what the code did before. Stitched stream: the events released by the rule.
+- Reference beats: annotated beats in the owned spans of observed windows. Both streams use the same set. Events are matched one to one within 150 ms against all annotated beats. A missed beat is an unmatched reference beat. A false event is an unmatched event, so an event matched to a beat in an unobserved span is not false.
+- Cases are counted only at boundaries where both windows are observed.
+- Duplicate: an event of k and one of k+1, each owned by its window, with the same nearest annotated beat, both within 150 ms of it. Fixed when one of the two is not released.
+- Lost beat: a beat within 150 ms of an event a >= B of k and of an event b < B of k+1, and unmatched in the plain stream. Fixed when it is matched in the stitched stream.
+- Harmed beat: a reference beat matched in the plain stream and unmatched in the stitched stream.
+- Exposure for harm: the number of neighbouring annotated beat pairs that lie on two sides of such a boundary and are closer than M, and closer than 300 ms. Zero harm with little exposure proves little. Spacings just below, at and above M, seen by one or both windows, are therefore tested with synthetic events.
+
+## Pass criteria on the evaluation records
+
+- S1, invariants, no exception allowed, all sets: times ascend; no event in an unobserved span; released = owned - suppressed + recovered; suppressed and recovered events lie within M of a boundary and everything else equals the plain stream; no owned event of k before B is removed.
+- S2, unmixed: at least 90% of the duplicates and at least 90% of the lost beats fixed, pooled, judged separately. Fewer than 10 cases of a kind is reported as too few, not as a pass.
+- S3, all sets: zero harmed beats, reported with the exposure.
+- S4, unmixed: false events and missed beats within 300 ms of a boundary are each not above those of the plain stream, pooled.
+- S5, all sets: the delay bounds hold in the replay, with prompt results, and with a fixed pattern of late, missing and out-of-order results.
+- S2 and S4 are also reported for em at 12 and 6 dB, without a verdict.
+- The distribution of |a-b| is reported.
+
+Before the evaluation the Kotlin class must give the same released events as the Python rule on all development files. The replay does not run EcgAnalysis, so restart, stale results, failures, full queue and close are covered by unit tests of the wiring, not by the replay.
+
+One run, after code and scorer are committed. It may be restarted after a crash only if no result was seen. Rule, M and criteria are not changed afterwards. A failed criterion is reported as failed.
+
+## Results
+
+The text above this heading is the frozen protocol.
