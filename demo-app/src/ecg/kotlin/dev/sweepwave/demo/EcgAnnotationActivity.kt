@@ -148,14 +148,14 @@ class EcgAnnotationActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.fitsSystemWindows = true
         info = TextView(this); root.addView(info)
-        regionInfo = TextView(this); root.addView(regionInfo)
+        regionInfo = TextView(this); regionInfo.setLines(3); root.addView(regionInfo) // Always 3 lines, so that a tap does not change the height of the view.
         view = EcgAnnotationView(this)
         root.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         val show = Switch(this)
         show.text = "Show annotations"
         show.isChecked = annotationsOn
         show.setOnCheckedChangeListener { _, checked -> // Display only, no inference.
-            touch(); annotationsOn = checked
+            touch(); annotationsOn = checked; regionInfo.text = ""
             view.shown = state?.shown(annotationsOn) ?: view.shown
             view.invalidate(); showState()
         }
@@ -243,6 +243,7 @@ class EcgAnnotationActivity : Activity() {
     private fun restartRun() {
         val st = state ?: return
         if (reporting) return
+        regionInfo.text = "" // A region of the last run must not stay on screen.
         choreographer.removeFrameCallback(frameCallback) // A running strip must not get a second callback.
         if (analysisNext != analysisOn) { // Applied here, and only then may the codec be opened.
             analysisOn = analysisNext

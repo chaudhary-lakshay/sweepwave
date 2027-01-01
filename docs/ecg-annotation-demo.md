@@ -180,8 +180,12 @@ How to read this:
 | D3 | long frame intervals: on 75 of 7097 (1.1%), off 97 of 7065 (1.4%), 0.3 points fewer | pass |
 | D4 | codec opens: 0 in both off runs, 1 in each on run | pass |
 
-- The trace stays where it was. This compares the app's own pictures of the off runs with the first on run. In the last 4 s of the sweep picture, where no region is drawn, all trace row pixels are equal. Over the whole trace row, the dark pixels (below 20% grey) are equal in the scroll picture, and 38 of about 26,000 differ in the sweep picture. We read those 38 as smoothed line edges over a tinted region, but did not look at each one.
+- The trace stays where it was. This compares the app's own pictures of the off runs with the first on run. In the last 4 s of the sweep picture, where no region is drawn, all trace row pixels are equal. Over the whole trace row of the sweep picture, 38 of about 26,000 dark pixels (below 20% grey) differ. We read those as smoothed line edges over a tinted region, but did not look at each one. The scroll pictures are equal too, but they show 26 to 36 s, where both windows are rejected and no region is drawn.
 - The off and on states were compared between runs. The switch itself was not pressed during a run on the device.
 - 25 to 31 long frames per run are in the first two seconds. The longest single draw was 89 to 107 ms.
 - The regions are the same files as in the earlier batches, for both strips.
 - Inference took 0.92 to 0.99 s per window.
+
+**Small change after this batch.** The text of a tapped region stayed on screen after annotations were switched off or the run was restarted. It is now cleared in both cases, and its three lines are always reserved, so that a tap does not change the height of the view. The view is therefore a little lower than in the measured runs (1257 instead of 1311 pixels). The batch was not repeated, because no run was touched and the drawing code is the same.
+
+Two short strip B runs on the changed code, both with analysis on: with annotations off the app still computes the same 20 regions, and the picture shows the trace without coverage, model row or reference row. With annotations on it shows them as before. 120 dark pixels of the trace differ between the two pictures. Tapping, the switches and the buttons were not pressed on the device, and the activity and view have no automated tests. Only the code for regions, geometry and texts has.
