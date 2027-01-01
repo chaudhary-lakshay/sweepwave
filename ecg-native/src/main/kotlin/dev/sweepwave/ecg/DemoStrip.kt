@@ -122,8 +122,34 @@ fun isSettled(state: AnnotationState): Boolean = state.coverage.none { it.state 
 /** Draw-ready geometry: x0,y0,x1,y1 per MOVE+LINE edge, and x,y per point. */
 class TraceLines(val lines: FloatArray, val points: FloatArray)
 
-/** One [FramePlanner.plan] turned into exact-size line and point arrays. */
+/** [FramePlanner] refuses 30 s minus one sample interval or more; at 1 Hz and above, 29 s is always accepted. */
+private const val MAX_PLAN_NS = 29_000_000_000L
+
+/**
+ * Exact-size line and point arrays of one viewport. A SCROLL viewport too long for one
+ * plan is planned in two halves and put together; an edge over the middle is split there.
+ */
 fun traceLines(snapshot: TraceSnapshot, watermarkNs: Long, viewport: Viewport): TraceLines {
+    if (viewport.mode != ViewMode.SCROLL || viewport.durationNs <= MAX_PLAN_NS) return planned(snapshot, watermarkNs, viewport)
+    val leftNs = viewport.durationNs / 2
+    val rightNs = viewport.durationNs - leftNs
+    val middleNs = watermarkNs - rightNs
+    val right = planned(snapshot, watermarkNs, viewport.copy(durationNs = rightNs))
+    val leftShare = leftNs.toDouble() / viewport.durationNs
+    val offset = viewport.width * leftShare
+    squeezeX(right, 1.0 - leftShare, offset)
+    if (middleNs < 0) return right
+    val left = planned(snapshot, middleNs, viewport.copy(durationNs = leftNs))
+    squeezeX(left, leftShare, 0.0)
+    return TraceLines(left.lines + right.lines, left.points + right.points)
+}
+
+private fun squeezeX(t: TraceLines, scale: Double, offset: Double) {
+    for (a in arrayOf(t.lines, t.points)) for (i in a.indices step 2) a[i] = (a[i] * scale + offset).toFloat()
+}
+
+/** One [FramePlanner.plan] turned into exact-size line and point arrays. */
+private fun planned(snapshot: TraceSnapshot, watermarkNs: Long, viewport: Viewport): TraceLines {
     val frame = FramePlanner.plan(snapshot, watermarkNs, viewport)
     var nLines = 0
     var nPoints = 0

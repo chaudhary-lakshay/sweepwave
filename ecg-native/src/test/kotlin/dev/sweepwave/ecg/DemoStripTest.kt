@@ -155,6 +155,25 @@ class DemoStripTest {
         assertEquals(66.66667f, tl.points[1], 1e-3f)
     }
 
+    @Test
+    fun traceLinesThirtySeconds() {
+        // A ramp: value = time in seconds, so every vertex must lie on y = 100 - x / 2.
+        val snap = PrerecordedTrace.ecg("ramp", DoubleArray(361 * 40) { it / 360.0 }, SampleRate(360))
+        val v = Viewport(ViewMode.SCROLL, 200, 100, 30 * SEC, 0.0, 30.0)
+        val l = traceLines(snap, 30 * SEC, v).lines
+        assertEquals(0.0f, l[0], 1e-3f)
+        assertEquals(200.0f, l[l.size - 2], 1e-3f)
+        for (i in l.indices step 2) assertEquals(100.0 - l[i] / 2.0, l[i + 1].toDouble(), 1e-2)
+        for (i in 4 until l.size step 4) assertEquals(l[i - 2], l[i], 1e-3f) // No hole at the middle.
+        // Watermark before the middle: only the right half has data.
+        val early = traceLines(snap, 10 * SEC, v).lines
+        assertEquals(StripGeometry.xOf(v, 10 * SEC, 0L)!!, early[0].toDouble(), 1e-3)
+        assertEquals(200.0f, early[early.size - 2], 1e-3f)
+        // A sweep cycle of 30 s works too.
+        val sweep = Viewport(ViewMode.SWEEP, 200, 100, 30 * SEC, 0.0, 30.0, eraseNs = SEC)
+        assertEquals(l.size, SweepCycles(snap, sweep).cycle(0).lines.size)
+    }
+
     // --- SweepCycles ---
 
     @Test

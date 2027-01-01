@@ -41,13 +41,27 @@ dependencies {
 // Optional experimental ECG JNI library: only when -PecgNativeLibs=<folder holding
 // arm64-v8a/libsweepwave_ecg.so> is given, and then only for the benchmark build type.
 // Without the property the app has no ecg-native dependency, and nothing from
-// src/ecg (the self-test activity and its manifest) is compiled, merged or
-// packaged; the app keeps its default contents.
+// src/ecg (the self-test, stress and annotation activities and their manifest
+// entries) is compiled, merged or packaged; the app keeps its default contents.
+// -PecgDemoAssets=<folder made by tools/ecg-ai/demo_assets.py> adds the prerecorded
+// strips of the annotation demo; they are not in the repository.
+if (project.hasProperty('ecgDemoAssets') && !project.hasProperty('ecgNativeLibs')) {
+    throw new GradleException("ecgDemoAssets requires ecgNativeLibs")
+}
 if (project.hasProperty('ecgNativeLibs')) {
     def ecgNativeLibsDir = file(project.property('ecgNativeLibs'))
     def ecgSo = new File(ecgNativeLibsDir, 'arm64-v8a/libsweepwave_ecg.so')
     if (!ecgSo.isFile()) {
         throw new GradleException("ecgNativeLibs points to '$ecgNativeLibsDir' but $ecgSo is missing; run tools/Build-EcgNative.ps1 first")
+    }
+    def ecgDemoAssetsDir = null
+    if (project.hasProperty('ecgDemoAssets')) {
+        ecgDemoAssetsDir = file(project.property('ecgDemoAssets'))
+        for (name in ['manifest.txt', 'sources.txt', 'reference.csv']) {
+            if (!new File(ecgDemoAssetsDir, name).isFile()) {
+                throw new GradleException("ecgDemoAssets points to '$ecgDemoAssetsDir' but $name is missing")
+            }
+        }
     }
     dependencies {
         benchmarkImplementation project(':ecg-native')
@@ -58,6 +72,9 @@ if (project.hasProperty('ecgNativeLibs')) {
                 jniLibs.srcDir ecgNativeLibsDir
                 manifest.srcFile 'src/ecg/AndroidManifest.xml'
                 kotlin.srcDir 'src/ecg/kotlin'
+                if (ecgDemoAssetsDir != null) {
+                    assets.srcDir ecgDemoAssetsDir
+                }
             }
         }
     }
