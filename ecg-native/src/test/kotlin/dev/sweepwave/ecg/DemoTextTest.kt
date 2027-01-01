@@ -316,4 +316,131 @@ class DemoTextTest {
             assertTrue("line too long: $line", line.length <= 95)
         }
     }
+
+    // --- QRS rate and timing change texts ------------------------------------
+
+    /** QRS samples c/2-1..c/2+1, T samples c/2+20..c/2+22 after EVERY
+     * QRS, P samples c/2-22..c/2-20 before the FIRST QRS only; c is even
+     * and sample numbers are relative to the window start. */
+    private fun rhythm(vararg centres: Int): IntArray {
+        val a = IntArray(EcgModel.SAMPLES)
+        centres.forEachIndexed { i, c ->
+            for (s in c / 2 - 1..c / 2 + 1) a[s] = 2
+            for (s in c / 2 + 20..c / 2 + 22) a[s] = 3
+            if (i == 0) for (s in c / 2 - 22..c / 2 - 20) a[s] = 1
+        }
+        return a
+    }
+
+    /** Window 1 (start 6 s) of a 16 s record with the rhythm at window
+     * time 2500, 3500, 4500, 5500 and 6500 ms: four 1 s intervals of
+     * window 1. */
+    private fun rateRhythmState(): AnnotationState =
+        AnnotationState.start(1, 0, 16 * SEC)
+            .settle(1, 1, WindowOutcome.Analysed(rhythm(2500, 3500, 4500, 5500, 6500)), 16 * SEC)
+
+    @Test
+    fun rateTexts() {
+        assertEquals("84.5 per minute",
+            rateText(RateValue.Rate(0, listOf(1_000_000_000L), 1_000_000_000L, 84_471)))
+        // Half up: 84.450 is 84.5, 84.449 is 84.4.
+        assertEquals("84.5 per minute",
+            rateText(RateValue.Rate(0, listOf(1_000_000_000L), 1_000_000_000L, 84_450)))
+        assertEquals("84.4 per minute",
+            rateText(RateValue.Rate(0, listOf(1_000_000_000L), 1_000_000_000L, 84_449)))
+        // The largest realistic rate: 999 intervals over 3 s.
+        assertEquals("19980.0 per minute",
+            rateText(RateValue.Rate(0, List(999) { 3_003_003L }, 3_000_000_000L, 19_980_000)))
+        assertEquals("earlier run", rateText(RateValue.NoRateValue(NoRate.STALE_RUN)))
+        assertEquals("not analysed PENDING",
+            rateText(RateValue.NoRateValue(NoRate.NOT_ANALYSED, Coverage.PENDING)))
+        assertEquals("too few intervals",
+            rateText(RateValue.NoRateValue(NoRate.TOO_FEW, null, 0, 2, 2_000_000_000L)))
+        assertEquals("too little covered",
+            rateText(RateValue.NoRateValue(NoRate.LOW_COVERAGE, null, 0, 3, 2_999_000_000L)))
+        assertEquals("older than 12 s", rateText(RateValue.NoRateValue(NoRate.STALE, null, 0)))
+    }
+
+    @Test
+    fun bandRateTexts() {
+        assertEquals("QRS rate 84.5/min",
+            bandRateText(RateValue.Rate(0, listOf(1_000_000_000L), 1_000_000_000L, 84_471)))
+        assertEquals("no QRS rate: too few intervals",
+            bandRateText(RateValue.NoRateValue(NoRate.TOO_FEW, null, 0, 2, 2_000_000_000L)))
+        assertEquals("no QRS rate: older than 12 s",
+            bandRateText(RateValue.NoRateValue(NoRate.STALE, null, 0)))
+    }
+
+    @Test
+    fun latestRateTextsWithSpan() {
+        assertEquals(
+            "QRS rate (model, 8 to 14 s): 60.0 per minute, 4 intervals, 4.0 of 6.0 s covered",
+            latestRateText(rateRhythmState(), 10 * SEC))
+        // Without a settled window.
+        assertEquals("QRS rate (model): unavailable, not analysed PENDING",
+            latestRateText(AnnotationState.start(1, 0, 16 * SEC), 10 * SEC))
+        // A settled window without a rate: span, then the reason.
+        val tooFew = AnnotationState.start(1, 0, 16 * SEC)
+            .settle(1, 0, WindowOutcome.Analysed(rhythm(2500, 3500)), 10 * SEC)
+        assertEquals("QRS rate (model, 2 to 8 s): unavailable, too few intervals",
+            latestRateText(tooFew, 10 * SEC))
+    }
+
+    @Test
+    fun latestRateTextSpanWithoutWholeSeconds() {
+        // firstNs 0.5 s: the owned span of window 0 is 2.5 s to 8.5 s.
+        val st = AnnotationState.start(1, 500_000_000L, 16_500_000_000L)
+            .settle(1, 0, WindowOutcome.Analysed(rhythm(2500, 3500)), 10 * SEC)
+        assertEquals("QRS rate (model, 2.500 to 8.500 s): unavailable, too few intervals",
+            latestRateText(st, 10 * SEC))
+    }
+
+    @Test
+    fun spreadTexts() {
+        // Centres 2500, 2900, 3300, 3700, 4100, 4500, 4900, 5300, 5700,
+        // 6100, 6500, 7100 ms: ten intervals of 400 ms and one of 600 ms,
+        // ten pairs. Mean change = sum of |difference| over the pairs:
+        // one difference of 200 ms, nine of 0: 20 ms. Min 400, median 400,
+        // max 600.
+        val st = AnnotationState.start(1, 0, 10 * SEC)
+            .settle(1, 0, WindowOutcome.Analysed(
+                rhythm(2500, 2900, 3300, 3700, 4100, 4500, 4900, 5300, 5700, 6100, 6500, 7100)), 10 * SEC)
+        assertEquals(
+            "QRS centre timing change (not HRV): 20 ms mean, intervals 400 to 600, " +
+                "median 400 ms, 11 intervals, 10 pairs",
+            spreadText(st))
+        // Below 10 pairs: unavailable with the pair count.
+        val tooFew = AnnotationState.start(1, 0, 10 * SEC)
+            .settle(1, 0, WindowOutcome.Analysed(rhythm(2500, 3500, 4500)), 10 * SEC)
+        assertEquals("QRS centre timing change (not HRV): unavailable, 1 of 10 pairs",
+            spreadText(tooFew))
+    }
+
+    @Test
+    fun rateAndSpreadLinesStayWithin110Characters() {
+        // One dense window: QRS samples i..i+1 and T samples i+4..i+5 for
+        // i = 1012..3982 step 10, a P at 1004..1005, window 1 of a 16 s
+        // record only: 298 QRS, so 297 intervals of 20 ms and 296 pairs,
+        // covered 5.94 s. Window 0 stays PENDING, so nothing is
+        // cross-checked.
+        val w1 = IntArray(EcgModel.SAMPLES)
+        for (i in 1012..3982 step 10) {
+            w1[i] = 2; w1[i + 1] = 2
+            w1[i + 4] = 3; w1[i + 5] = 3
+        }
+        w1[1004] = 1; w1[1005] = 1
+        val st = AnnotationState.start(1, 0, 16 * SEC)
+            .settle(1, 1, WindowOutcome.Analysed(w1), 16 * SEC)
+        val rateLine = latestRateText(st, 16 * SEC)
+        val spreadLine = spreadText(st)
+        assertEquals(
+            "QRS rate (model, 8 to 14 s): 3000.0 per minute, 297 intervals, 5.9 of 6.0 s covered",
+            rateLine)
+        assertEquals(
+            "QRS centre timing change (not HRV): 0 ms mean, intervals 20 to 20, " +
+                "median 20 ms, 297 intervals, 296 pairs",
+            spreadLine)
+        assertTrue("rate line too long: $rateLine", rateLine.length <= 110)
+        assertTrue("spread line too long: $spreadLine", spreadLine.length <= 110)
+    }
 }

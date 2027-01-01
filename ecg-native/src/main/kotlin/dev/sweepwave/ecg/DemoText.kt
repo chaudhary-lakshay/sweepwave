@@ -1,5 +1,8 @@
 package dev.sweepwave.ecg
 
+import dev.sweepwave.poc.analysis.OWNED_FROM_NS
+import dev.sweepwave.poc.analysis.OWNED_TO_NS
+import dev.sweepwave.poc.time.NS_PER_SECOND
 import java.util.Locale
 
 /** Always-visible disclaimer, the quoted block of the protocol "States on screen". */
@@ -118,4 +121,81 @@ fun regionsCsv(id: String, regions: List<WaveRegion>): String {
             .append(r.cutStart).append(',').append(r.cutEnd).append(',').append(r.check.name).append('\n')
     }
     return out.toString()
+}
+
+// --- QRS rate and timing change texts ---------------------------------------
+
+/** Thousandths per minute with one decimal, half up; integer arithmetic. */
+private fun perMinuteText(milliPerMinute: Long): String {
+    val tenths = Math.floorDiv(milliPerMinute + 50L, 100L)
+    return "${tenths / 10}.${tenths % 10}"
+}
+
+/** Nanoseconds as seconds with one decimal, half up; integer arithmetic. */
+private fun secondsTenthsText(ns: Long): String {
+    val tenths = Math.floorDiv(ns + 50_000_000L, 100_000_000L)
+    return "${tenths / 10}.${tenths % 10}"
+}
+
+/** Seconds of the owned span edge; without decimals when whole. */
+private fun spanSecondText(ns: Long): String =
+    if (ns % NS_PER_SECOND == 0L) "${ns / NS_PER_SECOND}"
+    else "${Math.floorDiv(ns, NS_PER_SECOND)}." +
+        String.format(Locale.ROOT, "%03d", Math.floorMod(ns, NS_PER_SECOND) / 1_000_000)
+
+/** The reason of a rate without a value, in words. */
+private fun rateReasonText(value: RateValue.NoRateValue): String = when (value.reason) {
+    NoRate.STALE_RUN -> "earlier run"
+    NoRate.NOT_ANALYSED -> "not analysed " +
+        requireNotNull(value.coverage) { "NOT_ANALYSED without a coverage" }.name
+    NoRate.TOO_FEW -> "too few intervals"
+    NoRate.LOW_COVERAGE -> "too little covered"
+    NoRate.STALE -> "older than 12 s"
+}
+
+/** One value: the rate with one decimal, or the reason in words. */
+fun rateText(value: RateValue): String = when (value) {
+    is RateValue.Rate -> perMinuteText(value.milliPerMinute) + " per minute"
+    is RateValue.NoRateValue -> rateReasonText(value)
+}
+
+/** The coverage band text of one rate. */
+fun bandRateText(value: RateValue): String = when (value) {
+    is RateValue.Rate -> "QRS rate " + perMinuteText(value.milliPerMinute) + "/min"
+    is RateValue.NoRateValue -> "no QRS rate: " + rateReasonText(value)
+}
+
+/** One line: the latest rate with its span, count and covered time. */
+fun latestRateText(state: AnnotationState, playheadNs: Long): String {
+    fun span(window: Int): String {
+        val start = state.windowStartNs(window)
+        return "${spanSecondText(start + OWNED_FROM_NS)} to ${spanSecondText(start + OWNED_TO_NS)} s"
+    }
+    return when (val value = state.latestRate(playheadNs)) {
+        is RateValue.Rate -> "QRS rate (model, ${span(value.window)}): " +
+            rateText(value) + ", ${value.intervals.size} intervals, " +
+            secondsTenthsText(value.coveredNs) + " of " +
+            secondsTenthsText(OWNED_TO_NS - OWNED_FROM_NS) + " s covered"
+        is RateValue.NoRateValue -> {
+            val head = value.window?.let { "QRS rate (model, ${span(it)})" } ?: "QRS rate (model)"
+            head + ": unavailable, " + rateReasonText(value)
+        }
+    }
+}
+
+/** One line: the QRS centre timing change, named "not HRV". Whole ms,
+ * half up. */
+fun spreadText(state: AnnotationState): String {
+    val s = state.spread()
+    fun ms(ns: Long) = Math.floorDiv(ns + 500_000L, 1_000_000L)
+    val mean = s.meanChangeNs
+    val min = s.minNs
+    val median = s.medianNs
+    val max = s.maxNs
+    if (mean == null || min == null || median == null || max == null) {
+        return "QRS centre timing change (not HRV): unavailable, ${s.pairs} of 10 pairs"
+    }
+    return "QRS centre timing change (not HRV): ${ms(mean)} ms mean, " +
+        "intervals ${ms(min)} to ${ms(max)}, median ${ms(median)} ms, " +
+        "${s.intervals} intervals, ${s.pairs} pairs"
 }

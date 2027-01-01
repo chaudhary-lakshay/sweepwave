@@ -38,6 +38,7 @@ import java.nio.ByteOrder
  *   EcgDemoBench prepare IN OUT
  *   EcgDemoBench regions IN PREPARED CLASSES OUTFILE
  *   EcgDemoBench intervals IN PREPARED CLASSES OUTFILE
+ *   EcgDemoBench rates IN PREPARED CLASSES OUTDIR
  */
 object EcgDemoBench {
 
@@ -59,9 +60,14 @@ object EcgDemoBench {
                 val (settled, rows) = intervals(File(args[1]), File(args[2]), File(args[3]), File(args[4]))
                 println("windows=$settled rows=$rows")
             }
+            "rates" -> {
+                require(args.size == 5) { "usage: rates IN PREPARED CLASSES OUTDIR" }
+                val (settled, rows) = rates(File(args[1]), File(args[2]), File(args[3]), File(args[4]))
+                println("windows=$settled rows=$rows")
+            }
             else -> error(
                 "usage: EcgDemoBench prepare IN OUT | regions IN PREPARED CLASSES OUTFILE" +
-                    " | intervals IN PREPARED CLASSES OUTFILE")
+                    " | intervals IN PREPARED CLASSES OUTFILE | rates IN PREPARED CLASSES OUTDIR")
         }
     }
 
@@ -269,6 +275,27 @@ object EcgDemoBench {
             rows += text.count { it == '\n' }
         }
         outFile.writeText(out.toString())
+        return settled to rows
+    }
+
+    // --- rates ---------------------------------------------------------------
+
+    /** rates IN PREPARED CLASSES OUTDIR: settles every window and writes
+     * rates.csv and spread.csv of all records to OUTDIR. Returns
+     * (settledWindows, rateRows). */
+    fun rates(inDir: File, preparedDir: File, classesDir: File, outDir: File): Pair<Int, Int> {
+        val (records, settled) = settledRecords(inDir, preparedDir, classesDir)
+        outDir.mkdirs()
+        val rates = StringBuilder(RATES_HEADER).append('\n')
+        val spread = StringBuilder(SPREAD_HEADER).append('\n')
+        var rows = 0
+        for (rec in records) {
+            rates.append(rateRows(rec.meta.id, rec.state))
+            rows += rec.state.windowCount
+            spread.append(spreadRow(rec.meta.id, rec.state))
+        }
+        File(outDir, "rates.csv").writeText(rates.toString())
+        File(outDir, "spread.csv").writeText(spread.toString())
         return settled to rows
     }
 

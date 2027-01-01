@@ -378,4 +378,65 @@ class EcgDemoBenchTest {
             expectRefusal { EcgDemoBench.regions(inDir, prepared, clsDir, tmp.newFile("mw-c.csv")) }
         }
     }
+
+    // --- rates ---------------------------------------------------------------
+
+    /** QRS samples c/2-1..c/2+1, T samples c/2+20..c/2+22 after EVERY
+     * QRS, P samples c/2-22..c/2-20 before the FIRST QRS only; c is even
+     * and sample numbers are relative to the window start. */
+    private fun rhythm(vararg centres: Int): IntArray {
+        val a = IntArray(5000)
+        centres.forEachIndexed { i, c ->
+            for (s in c / 2 - 1..c / 2 + 1) a[s] = 2
+            for (s in c / 2 + 20..c / 2 + 22) a[s] = 3
+            if (i == 0) for (s in c / 2 - 22..c / 2 - 20) a[s] = 1
+        }
+        return a
+    }
+
+    @Test
+    fun ratesCommandWritesBothFiles() {
+        // The rhythm at window time 2500..6500 ms in window 0 of the
+        // accepted record: four 1 s intervals, covered 4 s, rate 60000
+        // per minute; three pairs are fewer than ten, so the spread row
+        // has no mean and the reason TOO_FEW_PAIRS.
+        val a = rhythm(2500, 3500, 4500, 5500, 6500)
+        val (inDir, prepared, clsDir) = regionSetup(a, "rates1")
+        val outDir = tmp.newFolder("rates-out")
+        val (settled, rows) = EcgDemoBench.rates(inDir, prepared, clsDir, outDir)
+        assertEquals(2, settled)
+        assertEquals(2, rows)
+        assertEquals(
+            "id,window,state,intervals,covered_ns,rate_mpm,reason\n" +
+                "rec,0,ANALYSED,4,4000000000,60000,\n" +
+                "rej,0,REJECTED,,,,NOT_ANALYSED\n",
+            File(outDir, "rates.csv").readText())
+        assertEquals(
+            "id,intervals,pairs,mean_change_ns,min_ns,median_ns,max_ns,reason\n" +
+                "rec,4,3,,1000000000,1000000000,1000000000,TOO_FEW_PAIRS\n" +
+                "rej,0,0,,,,,TOO_FEW_PAIRS\n",
+            File(outDir, "spread.csv").readText())
+    }
+
+    @Test
+    fun mainRatesWritesFiles() {
+        val (inDir, prepared, clsDir) = regionSetup(IntArray(5000), "rates2")
+        val outDir = tmp.newFolder("rates-out2")
+        EcgDemoBench.main(arrayOf("rates", inDir.path, prepared.path, clsDir.path, outDir.path))
+        // Empty hand-painted classes: the window is ANALYSED without any
+        // interval, so intervals and covered_ns are 0 and the reason is
+        // TOO_FEW.
+        assertEquals(
+            listOf(
+                "id,window,state,intervals,covered_ns,rate_mpm,reason",
+                "rec,0,ANALYSED,0,0,,TOO_FEW",
+                "rej,0,REJECTED,,,,NOT_ANALYSED"),
+            File(outDir, "rates.csv").readLines())
+        assertEquals(
+            listOf(
+                "id,intervals,pairs,mean_change_ns,min_ns,median_ns,max_ns,reason",
+                "rec,0,0,,,,,TOO_FEW_PAIRS",
+                "rej,0,0,,,,,TOO_FEW_PAIRS"),
+            File(outDir, "spread.csv").readLines())
+    }
 }
