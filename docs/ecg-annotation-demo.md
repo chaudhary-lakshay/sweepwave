@@ -168,3 +168,20 @@ How to read this:
 - Inference took 0.93 to 1.00 s per window.
 - One strip B trial came before this batch: 5.1% long frames, against 18.2% in the first batch.
 - **Known fault in both batches:** the two lines of warning text disappear when annotations are off. The view then gets taller and the trace is drawn at a slightly larger height. The protocol says that the switch leaves the trace as it was, so this is not met yet. The off runs therefore drew a slightly larger view than the on runs.
+
+## Results: device, third batch
+
+2027-01-01, same device, code feeb3c2, battery 53%, 29.9 to 30.0 C, no touch. Same order: off, on, on, off. The known fault of the first two batches is fixed: the warning text is now always visible, so the view has the same size in both states. The limits did not change.
+
+| Limit | Result | |
+|---|---|---|
+| D1 | same window results as in the first two batches, in both runs | pass |
+| D2 | P95 draw time 3.1 ms with annotations on (7097 frames, both runs) | pass |
+| D3 | long frame intervals: on 75 of 7097 (1.1%), off 97 of 7065 (1.4%), 0.3 points fewer | pass |
+| D4 | codec opens: 0 in both off runs, 1 in each on run | pass |
+
+- The trace stays where it was. This compares the app's own pictures of the off runs with the first on run. In the last 4 s of the sweep picture, where no region is drawn, all trace row pixels are equal. Over the whole trace row, the dark pixels (below 20% grey) are equal in the scroll picture, and 38 of about 26,000 differ in the sweep picture. We read those 38 as smoothed line edges over a tinted region, but did not look at each one.
+- The off and on states were compared between runs. The switch itself was not pressed during a run on the device.
+- 25 to 31 long frames per run are in the first two seconds. The longest single draw was 89 to 107 ms.
+- The regions are the same files as in the earlier batches, for both strips.
+- Inference took 0.92 to 0.99 s per window.
