@@ -1,6 +1,6 @@
 # Rendering integrity: false gaps, clipping marks, noisy dense traces
 
-Status: **protocol frozen before any candidate was built** (baseline 45e4d11). Results are added at the end; no limit below is changed afterwards without a dated note.
+Status: **protocol frozen before any candidate was built** (baseline 45e4d11). [Results](#results-2027-01-02) are at the end; no limit was changed afterwards.
 
 Synthetic signals on one tablet (Mason, Android 14, 1200 x 1920, 266 dpi). Nothing here supports diagnosis or monitoring.
 
@@ -88,3 +88,89 @@ Pass: not stopped; at least 99 % of the updates posted; all 10,800,012 samples a
 # Rotation
 
 Only with the app's own requested orientation behind a benchmark option. The tablet's rotation setting is not touched. Otherwise deferred.
+
+# Results (2027-01-02)
+
+| Candidate | Result |
+|---|---|
+| A, reduced line in the Lab | **not adopted**: fails R5 |
+| B, clipping mark | adopted |
+| C, settling band in Filters | adopted |
+| D, two hairlines for noisy dense traces | **not adopted**: fails R5 and costs more. S7 stays a stated limit |
+
+**Real sizes.** The Lab and Filters cases of the hardware probe were repeated at the plot sizes of the tablet (Lab 1,134 x 292, 279, and 283, 270 after the new legend line; Filters 1,147 x 219): 960 Lab frames and 120 Filters drawings, 0 holes.
+
+**A.** In software drawing at 1,134 x 292 and 279, 705,672 columns: 108 differ by more than one row (at most 2; ECG 92, Pleth 16, Resp 0) and 6 have ink on one side only. The limit is 0. The Lab keeps drawing every sample. Its possible saving in RenderThread time was not measured, because the rule was already failed.
+
+**B.** Seven tests for B1 to B5, B6 by the unchanged geometry tests. Changing "beyond the limit" to "on or beyond", and swapping the edges, each make tests fail. On the tablet: Lab, Drift + 50 Hz with high-pass: white bars on exactly the cut pleth peaks; Saturated: purple band, no white bar. The mark is at least 6 px wide, so a single sample is visible; the mark is then wider than the time it stands for. If the buffer for bands and marks is full, marks are dropped, bands are not.
+
+**C.** Band in the normal and the calibrated view, for ECG and Resp seen on the tablet. With the default ECG and Resp filters it covers the whole filtered picture, as announced.
+
+**D.** Five moments of the noisy scene, one frame each, 64,452 columns, compared with the every-sample software drawing. Time: 100 renders of one frame.
+
+| Drawing | Hardware: columns over 1 row (max), columns without ink | Same in software | RenderThread ms per frame |
+|---|---|---|---|
+| Every sample, smooth | 1,399 (5), 478 missing | 0, 0 | 265 |
+| Reduced (Smooth, today) | 1,493 (3), 0 | 37 (2), 0 | 86 |
+| Hairline | 27,433 (13), 0 | 26,608 (11), 111 | 6 |
+| D without smoothing | 3,512 (7), 0 | 5,224 (7), 0 | 475 |
+| D with smoothing | 3,512 (7), 0 | 5,224 (7), 0 | 475 |
+
+The hardware column mixes two things: the line style and the different edge smoothing of hardware and software. Even the reduced line, close in software, has 1,493 columns there, mostly edge smoothing. Hairline is fast but up to 13 rows shorter at peaks, so it is a choice for speed, not for shape.
+
+**Comparison with 45e4d11.** Three runs each, in the frozen order. All samples accounted for, no late, no overflow in all 42 runs. Battery 30 to 31 °C, thermal status 0. Columns with three numbers show each run; "p50 / p95 / max" are medians of p50 and p95 and the largest maximum, in ms.
+
+| Scene | APK | Updates of 151 | Updates/s; from 6 s on | Delay p95 ms | Drawing p50 / p95 / max | Between updates p50 / p95 / max | RenderThread ms | PSS after, MB |
+|---|---|---|---|---|---|---|---|---|
+| S1 | old | 151, 151, 151 | 10.0; 10.0 | 21.9, 23.5, 22.7 | 3.4 / 8.7 / 21.5 | 104.2 / 123.3 / 140.1 | 25.6, 30.9, 30.0 | 96, 97, 97 |
+| S1 | new | 151, 151, 151 | 10.0; 10.0 | 23.1, 22.8, 22.8 | 2.9 / 8.6 / 13.9 | 103.7 / 111.7 / 130.7 | 27.5, 26.8, 28.2 | 88, 94, 89 |
+| S2 | old | 151, 151, 151 | 10.0; 10.0 | 32.3, 34.9, 32.9 | 5.2 / 8.6 / 15.9 | 104.5 / 135.3 / 141.7 | 34.1, 34.0, 33.1 | 130, 130, 130 |
+| S2 | new | 151, 151, 151 | 10.0; 10.0 | 31.9, 31.6, 31.3 | 5.3 / 8.4 / 15.2 | 104.9 / 135.1 / 141.5 | 34.0, 34.0, 34.2 | 131, 131, 129 |
+| S3 | old | 151, 151, 151 | 10.0; 10.0 | 33.3, 32.7, 33.7 | 5.4 / 9.3 / 32.1 | 104.1 / 135.5 / 146.7 | 34.0, 34.3, 34.9 | 129, 130, 130 |
+| S3 | new | 151, 151, 151 | 10.0; 10.0 | 32.4, 31.5, 33.1 | 5.2 / 8.5 / 31.1 | 105.1 / 135.3 / 149.4 | 34.4, 33.1, 34.0 | 109, 109, 130 |
+| S4 | old | 151, 151, 151 | 10.0; 10.0 | 27.9, 28.2, 28.6 | 4 / 6.7 / 15.6 | 105.2 / 108.6 / 140.6 | 22.8, 22.3, 23.5 | 104, 103, 105 |
+| S4 | new | 151, 151, 151 | 10.0; 10.0 | 27.9, 26.9, 30 | 4.1 / 7.6 / 28.8 | 105.4 / 109.3 / 155.8 | 23.6, 22.9, 23.2 | 106, 114, 104 |
+| S5 | old | 151, 151, 151 | 10.0; 10.0 | 31.1, 30.6, 29.1 | 4.9 / 9.6 / 17.6 | 106.1 / 110.6 / 140 | 21.5, 20.7, 21.4 | 110, 109, 116 |
+| S5 | new | 151, 151, 151 | 10.0; 10.0 | 27.7, 29.5, 28.7 | 4.9 / 9.1 / 20.4 | 105.8 / 109.1 / 135.8 | 19.7, 19.5, 20.0 | 112, 112, 110 |
+| S6 | old | 151, 151, 151 | 10.0; 10.0 | 30, 29.3, 30 | 4.7 / 9.5 / 25.4 | 105.9 / 110.7 / 139 | 23.0, 21.5, 22.6 | 109, 116, 109 |
+| S6 | new | 151, 151, 151 | 10.0; 10.0 | 31, 30.1, 27.4 | 4.8 / 9.8 / 24.3 | 106 / 111.5 / 158.9 | 22.3, 21.5, 20.2 | 112, 112, 109 |
+| S7 | old | 123, 122, 124 | 8.0; 7.2 | 231.7, 226.3, 229.8 | 87 / 142.3 / 156.5 | 119.7 / 169.1 / 182 | 99.5, 100.9, 100.7 | 139, 140, 144 |
+| S7 | new | 122, 123, 124 | 8.0; 7.1 | 233, 240.7, 227.6 | 84 / 141.9 / 174.1 | 119.3 / 167.3 / 199.3 | 101.6, 100.7, 99.4 | 160, 160, 150 |
+
+Q1 to Q4 pass. Q5: S7 is unchanged at 8 updates/s (7.1 with a full window). Its PSS was 150 to 160 MB against 139 to 144 MB before; there is no limit for S7 and equal runs scatter by up to 20 MB, but all three new runs are higher, so a small real increase is possible.
+
+**Soak: pass.** 15 minutes, 12 x 1,000 Hz, Smooth, sweep, display filter on (high-pass, 50 Hz notch and low-pass of the ECG profile), started and watched by the workflow, not stopped.
+
+| Measure | Value |
+|---|---|
+| Updates posted | 9,001 of 9,001 |
+| Samples accounted for | 10,800,012 of 10,800,012 |
+| Delay p95; drawing p50 / p95 / max | 31.7 ms; 6.0 / 8.2 / 43.2 ms |
+| Between updates p50 / p95 / max | 106.6 / 134.5 / 201.5 ms |
+| Largest lag | 122 ms |
+| PSS at 2 min; 3 to 14 min; the app's own report at the end | 121; 118 to 123; 138 MB |
+| Battery; thermal status | 30.4 to 30.9 °C, 100 %, on USB power; 0 |
+
+The running screen does not show the lag. It was therefore derived from the number of updates (never more than 5 of 10 per second behind), for the first 8 minutes only afterwards; the final report gives the largest lag of the whole run. Screenshots at 9, 11 and 13 minutes have no hole. On USB power at full charge this says nothing about battery use.
+
+**Rotation.** The app asked for landscape and portrait itself (benchmark option `--es orientation`); the tablet's rotation setting was 0 before and after. The Lab starts and draws correctly in both. In landscape the plots are only about 55 px high, hard to read. Each orientation was a fresh start: turning during a run was not tested.
+
+**Tests.** JVM 495, 0 failed, 7 skipped (before: 488, 0, 7; the skipped ones need local data). RasterProbe as in the previous milestone: 3 columns over the strict limit without and 4 with interference, still a failure of that limit for the reduced line on the stress screen.
+
+# Limits
+
+- The cause inside Android, Skia or the GPU driver is not known. "Smooth, every sample" on the stress screen still loses pieces with 6 or more channels at 1,000 Hz; the app says so. Anyone using the SDK with more than about 25,000 lines per frame should use the reduced style.
+- The reduced line on the stress screen still misses the strict limit by one row in a few columns.
+- One tablet, one Android version, synthetic signals, 15 s runs and one soak. Nothing was measured on the panel itself.
+- White marks show that the trace is cut, not by how much.
+
+# Deviations
+
+- The code for candidates A and B was written before this protocol was committed; nothing had been measured with it.
+- The first results for Filters were drawn with a wrong paint (filled instead of stroked) and the first Lab raster result compared the ECG three times. Both were fixed and repeated; only the repeated numbers are used.
+- The first probe run of D ended after the first drawing, because the replay clock cannot go back. It was rerun with one replay per drawing and fewer moments (5). The rule was not changed.
+- The comparison used the APK with sha256 38d8d176…1f80. Afterwards only the probe file changed.
+
+# Who did what
+
+Qwen 4 35B (Andorra) wrote the clip marks, the bands, the texts, the probes and most tests. Opus wrote this protocol, the briefs and this report, reviewed and ran everything, and edited directly: in HardwareProbe the line layout, the start of the timing, one replay per drawing and the real plot sizes; in RasterProbe one painter per channel; one quoted text in MainActivity; three formulas in ClipSpanTest.

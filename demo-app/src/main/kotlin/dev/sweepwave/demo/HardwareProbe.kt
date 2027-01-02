@@ -33,6 +33,8 @@ object HardwareProbe {
     private const val TAG="SweepHw"
     private const val W=1134
     private const val ROW_GAP=10
+    // Plot width of the Filters screen on the test tablet, portrait.
+    private const val FILTER_W=1147
     private val bg=Color.rgb(16,25,36)
     private val colors=intArrayOf(Color.rgb(92,228,171),Color.rgb(102,197,250),Color.rgb(249,197,107))
     private val filtBg=Color.rgb(7,18,27)
@@ -256,6 +258,7 @@ object HardwareProbe {
 
     /** One filters-path picture: hardware against software, same hole rule. */
     private fun compareFilters(name:String,path:Path):Boolean {
+        val W=FILTER_W
         val h=219
         val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color=filtTrace
@@ -318,11 +321,11 @@ object HardwareProbe {
     }
 
     private fun filterPath(samples:List<GeneratedSample>,
-                           pts:MutableList<FloatArray>?=null):Path {
+                           pts:MutableList<FloatArray>?=null,w:Int=W):Path {
         // As FilterActivity.Trace draws it without calibration.
         val path=Path()
         var connected=false
-        val dx=W.toFloat()/samples.lastIndex
+        val dx=w.toFloat()/samples.lastIndex
         for((i,sample) in samples.withIndex()) {
             if(sample.quality!=SampleQuality.VALID || !sample.value.isFinite()) {
                 connected=false
@@ -929,6 +932,9 @@ object HardwareProbe {
                 finally { scene.close() }
             }
         }
+        val interference=ReplayScenario.INTERFERENCE.artifacts
+        // part "lab": only the Lab and Filters cases.
+        if(part!="lab") {
         // a) n x 1,000 Hz ECG, sweep, PAIRED_AA.
         for(n in listOf(1,2,3,4,6,8,10,12)) {
             val chs=(1..n).map { channel("E$it",SignalKind.ECG,1000L) }
@@ -946,7 +952,6 @@ object HardwareProbe {
         sceneCase("ecg1000x12-scroll-reduced",plan(dense),null,75,ViewMode.SCROLL,
             TraceStyle.REDUCED_AA,marks(20))
         // c) 12 x 1,000 Hz with interference artifacts.
-        val interference=ReplayScenario.INTERFERENCE.artifacts
         sceneCase("ecg1000x12-sweep-paired-interf",plan(dense),interference,75,
             ViewMode.SWEEP,TraceStyle.PAIRED_AA,marks(20))
         sceneCase("ecg1000x12-sweep-reduced-interf",plan(dense),interference,75,
@@ -959,13 +964,15 @@ object HardwareProbe {
             TraceStyle.PAIRED_AA,marks(20))
         sceneCase("mixed-sweep-reduced",mixed,null,75,ViewMode.SWEEP,
             TraceStyle.REDUCED_AA,marks(20))
+        }
         // e) The Lab picture, REFERENCE, sweep and scroll, plain and with interference.
         val lab=plan(listOf(channel("ECG",SignalKind.ECG,360L),
             channel("Pleth",SignalKind.PLETH,125L),channel("Resp",SignalKind.IMPEDANCE_RESP,50L)))
-        for(mode in listOf(ViewMode.SWEEP,ViewMode.SCROLL)) {
-            sceneCase("lab-${mode.name.lowercase()}-reference",lab,null,330,mode,
+        // Plot heights seen on the tablet, without and with the filter text line.
+        for(rowH in listOf(292,279,283,270)) for(mode in listOf(ViewMode.SWEEP,ViewMode.SCROLL)) {
+            sceneCase("lab-${mode.name.lowercase()}-reference-$rowH",lab,null,rowH,mode,
                 TraceStyle.REFERENCE,marks(60))
-            sceneCase("lab-${mode.name.lowercase()}-reference-interf",lab,interference,330,mode,
+            sceneCase("lab-${mode.name.lowercase()}-reference-interf-$rowH",lab,interference,rowH,mode,
                 TraceStyle.REFERENCE,marks(60))
         }
         // f) The Filters picture, every profile, with and without interference.
@@ -975,7 +982,7 @@ object HardwareProbe {
             for(mhz in listOf(mains,0.0)) {
                 guarded("filters-${profile.id}-${mhz}Hz") {
                     compareFilters("filters-${profile.id}-${mhz}Hz",
-                        filterPath(profile.generate(0,mhz)))
+                        filterPath(profile.generate(0,mhz),w=FILTER_W))
                 }
             }
         }

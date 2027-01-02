@@ -157,12 +157,12 @@ All results come from the final APK. Commits after 488ca2a change only tests and
 
 ## Limits and open points
 
-- The traces have fixed axis ranges. A value outside is cut at the edge without a mark, for example a filtered pleth peak during strong drift.
+- The traces have fixed axis ranges. A value outside is cut at the edge, for example a filtered pleth peak during strong drift. Since the [next milestone](rendering-integrity.md) a white bar on the edge marks this; it is a property of the view, not a sample state.
 - A band that is too narrow for its word has only its colour and the legend; the seam can split a band into two narrow parts.
 - SETTLING from the source and from the filter share one label. Where no line is drawn under it, the source had not settled.
 - With the 0.05 Hz high-pass respiration needs 20.7 s to settle, so with gaps every 3.6 s it never leaves SETTLING. This is the rule, not a fault.
 - The settling rule is for the decay of the filter, 1% of the input range in the tested signals. It says nothing about the shape of a filtered ECG, which a 0.5 Hz high-pass changes also after settling.
-- The Filters screen shows settling values without a band; it only gives the number.
+- The Filters screen showed settling values without a band; it has one since the [next milestone](rendering-integrity.md).
 - Skipped: RasterProbe and plannerMicrobench. Rotation was not tested on the tablet, because that would change a device setting. No long run, no battery or thermal test, no measurement of when the panel shows a frame, and only one device.
 - SATURATED comes from the source or the scenario. The SDK does not detect saturation in values.
 
