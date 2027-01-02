@@ -218,7 +218,7 @@ internal class WaveformScene(
         if(n==0)return
         val p=spanPaint
         // The band label follows the label height at every draw.
-        p.textSize=labelHeight*0.5f
+        p.textSize=labelHeight*0.44f
         val w=width.toFloat();val h=height.toFloat()
         for(k in 0 until n) {
             val sp=lease.span(channel,k)
