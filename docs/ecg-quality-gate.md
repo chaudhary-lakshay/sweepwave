@@ -133,3 +133,39 @@ No candidate changes a sample. For the filters that exist, on synthetic beats wi
 ## Checks
 
 Qwen writes the candidate module and the challenge and scoring tool with tests. The reviewer's separate program recounts all counts. A second run must give identical files. Full JVM and Python suites at the end.
+
+# Results
+
+## Choice, on D and A
+
+Written before E1, E2 and the challenges were run. The reviewer's recount gives the same rows (D, all 4,776 windows), the same values and the same choice.
+
+**R: no value of T meets all conditions, so R is dropped and the original stays.** It is not run on E1 and E2.
+
+| T | Fails on |
+|---|---|
+| 0.04 | found share, D and A; false per hour, D at 6 dB |
+| 0.06, 0.08 | found share, D; false per hour, D at 6 dB |
+| 0.10, 0.12 | noisy share and false per hour, D at 6 dB |
+| 0.14 | false per hour, D at 6 dB: 333 against 319 |
+| 0.16 | noisy share, D at 12 dB: 0.062 against 0.057 |
+| 0.18 | noisy windows and share, D and A at 12 dB; false per hour, D at 6 dB |
+| 0.20 | noisy windows and share, D and A at 12 dB; false per hour, D at 6 dB |
+| 0.25 | noisy windows and share at 12 and 6 dB, D and A; false per hour at 6 dB, D and A, and at 12 dB, A |
+
+What R would have changed, T = 0.14 (the nearest miss), kept windows:
+
+| | Windows kept | V beats found, of all | False per hour | Noisy windows kept |
+|---|---|---|---|---|
+| D unmixed | 1151 to 1222 of 2392 | 0.410 to 0.526 | 15.1 to 12.3 | |
+| A unmixed | 6098 to 6339 of 6600 | 0.741 to 0.945 | 6.9 to 5.7 | |
+| D 12 dB | 435 to 344 of 1192 | 0.304 to 0.258 | 154 to 68 | 25 to 19 |
+| D 6 dB | 177 to 83 of 1192 | 0.102 to 0.086 | 319 to 333 | 112 to 49 |
+| A 12 dB | 2481 to 2174 of 3278 | 0.683 to 0.728 | 336 to 240 | 240 to 186 |
+| A 6 dB | 1130 to 792 of 3278 | 0.300 to 0.291 | 692 to 546 | 803 to 528 |
+
+The failing value rests on 83 kept windows (46 false events, against 94 in 177 windows for the original). The rule was fixed before, so this stays a failure. It is a reason to test the idea again under a new protocol with new records, not a reason to change this one.
+
+**H: h = 100 ms.** No window of D or A is newly refused at any h (the longest run of equal samples in D is 39 ms). H goes on to E1, E2 and the challenges.
+
+The first run of the choice was void: the scorer read the INCART beat times in the wrong unit, so D had no beats. The reviewer's recount found it. It was corrected before the run above; no rule changed.
