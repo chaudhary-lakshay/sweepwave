@@ -102,6 +102,53 @@ The candidate becomes the default of the offline tool only when every K limit th
 
 A second run must give the same files, and a separate program of the reviewer the same counts and time errors. Model results on E2 are never used as evidence for or against the detector.
 
+# Development result and choice (set D and set A)
+
+Written and committed before any E1 or E2 file was downloaded. Set D is the first ECG from outside MIT-BIH and LUDB that this detector has seen.
+
+| Set D | Windows kept | Method | Sensitivity | V | S | PPV | False per hour |
+|---|---|---|---|---|---|---|---|
+| unmixed | 1151 of 2392 | original | 0.9981 | 583 of 583 | 106 of 106 | 0.9969 | 15.1 |
+| | | N9 | 0.9979 | 583 of 583 | 106 of 106 | 0.9987 | 6.3 |
+| | | model | 0.9978 | 565 of 583 | 106 of 106 | 0.9986 | 6.8 |
+| 12 dB | 435 of 1192 | original | 0.9989 | 187 of 187 | 47 of 47 | 0.9688 | 154.5 |
+| | | N9 | 0.9989 | 187 of 187 | 47 of 47 | 0.9770 | 113.1 |
+| | | model | 0.9983 | 183 of 187 | 47 of 47 | 0.9889 | 53.8 |
+| 6 dB | 177 of 1192 | original | 0.9986 | 63 of 63 | 16 of 16 | 0.9361 | 318.6 |
+| | | N9 | 0.9986 | 63 of 63 | 16 of 16 | 0.9623 | 183.1 |
+| | | model | 0.9986 | 62 of 63 | 16 of 16 | 0.9603 | 193.2 |
+
+**Window check:** half of the unmixed windows of D are refused, mostly MOTION. Found share over all owned spans is 0.485 for all beats and 0.410 for V. Limit B5 was frozen at 0.90 and 0.80 and stays there.
+
+Unmixed, per record. Sensitivity and false events as original / N9 / model:
+
+| Record | Patient | Windows kept | N / V / S | Sens. original | Sens. N9 | Sens. model | False |
+|---|---|---|---|---|---|---|---|
+| 01 | 1 | 43/299 | 358/39/0 | 0.9975 | 0.9975 | 0.9975 | 2 / 2 / 1 |
+| 02 | 1 | 243/299 | 1929/196/0 | 0.9995 | 0.9995 | 0.9991 | 1 / 1 / 3 |
+| 03 | 2 | 7/299 | 39/21/0 | 1.0000 | 1.0000 | 1.0000 | 1 / 1 / 0 |
+| 04 | 2 | 75/299 | 413/70/4 | 0.9959 | 0.9959 | 1.0000 | 0 / 0 / 4 |
+| 05 | 2 | 17/299 | 41/102/0 | 0.9021 | 0.8881 | 0.9860 | 0 / 0 / 1 |
+| 06 | 3 | 268/299 | 2180/7/41 | 1.0000 | 1.0000 | 0.9996 | 0 / 0 / 0 |
+| 07 | 3 | 267/299 | 2344/1/61 | 1.0000 | 1.0000 | 1.0000 | 0 / 0 / 0 |
+| 08 | 4 | 231/299 | 1410/147/0 | 1.0000 | 1.0000 | 0.9904 | 25 / 8 / 4 |
+
+Rejection. False events per hour, A and D at 12 and 6 dB pooled:
+
+| Rule | False per hour | Allowed |
+|---|---|---|
+| original | 413.0 | |
+| N7 | 370.0 | yes |
+| N8 | 332.8 | yes |
+| **N9** | **300.1** (27% lower) | yes, **chosen** |
+| N10 | 356.1 | yes |
+| N11 | 306.0 | no: V on A 0.0038 lower unmixed, 0.0245 lower at 6 dB |
+| N12 | 258.0 | no: V lower by 0.0050 on A and 0.0034 on D unmixed, 0.0266 on A at 6 dB |
+
+Time. Worst-record V P95 on A is 47.8 ms for the original and 44.6 ms for T5, T6 and T7. That is 3.2 ms better, less than the 5 ms asked for, and the N P95 grows by 33.7 ms in record 222 and by up to 28.2 ms in D. **No time rule is chosen.**
+
+**Candidate: N9 with the original event time.** K5 does not apply. K1 to K4 apply.
+
 # What this cannot show
 
 - Ambulatory Holter ECG of 32 people in one clinic, one lead. Not our device, not motion on our device.
