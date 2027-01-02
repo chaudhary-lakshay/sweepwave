@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -395,6 +396,17 @@ class TestRowsRecord(unittest.TestCase):
             if r["m"] is not None:
                 for key in g.M_COLS:
                     self.assertIn(key, r["m"])
+
+
+class TestIncartBeats(unittest.TestCase):
+    def test_nanoseconds_become_seconds(self):
+        with mock.patch.object(g.ic, "set_beats",
+                               return_value={"incart09": [
+                                   (1_500_000_000, "N"),
+                                   (2_500_000_000, "V")]}) as m:
+            out = g._incart_beats("data", "d")
+        m.assert_called_once_with("data", "d", None)
+        self.assertEqual(out["incart09"], [(1.5, "N"), (2.5, "V")])
 
 
 class TestCli(unittest.TestCase):

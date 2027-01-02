@@ -49,6 +49,13 @@ def _ratio(a, b):
     return a / b if b else None
 
 
+def _incart_beats(data, setname, snr=None):
+    """{id: [(seconds from sample 0, group)]} from ic.set_beats, which
+    returns nanoseconds."""
+    return {rid: [(ns / 1e9, group) for ns, group in beats]
+            for rid, beats in ic.set_beats(data, setname, snr).items()}
+
+
 def _ge(cand, orig, margin):
     """cand not lower than orig - margin, with tolerance TOL."""
     return cand >= orig - margin - TOL
@@ -208,7 +215,7 @@ def cmd_rows(args):
                 raise VerificationError("--clean is required for a mix")
             if snr is None and args.clean:
                 raise VerificationError("--clean is only for a mixed set")
-            labels = ic.set_beats(args.data, args.set, snr)
+            labels = _incart_beats(args.data, args.set, snr)
             tasks = [(args.set, n, snr, args.raw, args.clean,
                       labels[ic.rec_id(n, SUFFIX.get(snr))])
                      for n in ic.SET_RECORDS[args.set]]
@@ -475,7 +482,7 @@ def cmd_challenge(args):
                 raise VerificationError(f"unknown set {s!r}")
         labels = {}
         for s in args.sets:
-            labels.update(ic.set_beats(args.data, s))
+            labels.update(_incart_beats(args.data, s))
         raw_of = {"d": args.raw_d, "e1": args.raw_e1, "e2": args.raw_e2}
         tasks = []
         for s in args.sets:
