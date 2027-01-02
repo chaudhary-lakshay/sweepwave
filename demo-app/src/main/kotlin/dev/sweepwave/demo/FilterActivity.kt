@@ -206,6 +206,14 @@ private fun Comparison(back: () -> Unit) {
         val interval = signal.gapText(gap == 2)
         Text(if (missing > 0) "$missing missing samples from $interval s. Filters restart after the gap."
             else "Continuous input / 0 missing samples", color = warning)
+        if (mask != 0) {
+            // Same DisplayFilter construction as the filtered trace above.
+            val settling = DisplayFilter(signal.rate, signal.stages(mask, mains.toDouble())).settlingSamples
+            Text("Settling after a start or gap: $settling samples (" +
+                String.format(java.util.Locale.US, "%.1f", settling.toDouble() / signal.rateHz) +
+                " s). This comparison shows these values without a mark.",
+                color = warning, style = MaterialTheme.typography.bodySmall)
+        }
         val peaks = remember(challengeRaw, filtered, signal) {
             signal.peakWindows.map { window -> comparePeak(challengeRaw, filtered, window) }
         }

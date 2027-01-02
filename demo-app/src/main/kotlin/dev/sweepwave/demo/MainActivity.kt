@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.Modifier
@@ -16,34 +17,49 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.sweepwave.android.SpanStyle
 import dev.sweepwave.android.WaveformView
 import dev.sweepwave.android.TraceStyle
 import dev.sweepwave.poc.api.*
 import dev.sweepwave.poc.engine.EngineState
 import dev.sweepwave.poc.geometry.ViewMode
 import dev.sweepwave.poc.session.*
-import dev.sweepwave.poc.source.Fault
-import dev.sweepwave.poc.source.FaultKind
+import dev.sweepwave.poc.signal.DisplayFilter
+import dev.sweepwave.poc.signal.FilterProfile
+import dev.sweepwave.poc.signal.FilterStage
+import dev.sweepwave.poc.source.ReplayScenario
 import dev.sweepwave.poc.time.*
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 /** Only the replay survives configuration changes. Each view owns its own attachment. */
 class ReplayViewModel : ViewModel() {
-    private var current: ReplaySession? = null
+    var session by mutableStateOf<ReplaySession?>(null)
+        private set
+    var signal by mutableStateOf(ReplayScenario.NORMAL)
+    var mask by mutableIntStateOf(0)
 
     fun getOrStart(create: () -> ReplaySession): ReplaySession =
-        current?.takeUnless { it.isClosing } ?: create().also {
-            current = it
+        session?.takeUnless { it.isClosing } ?: create().also {
+            session = it
             it.submit(Control.START)
         }
 
+    /** Retire the old session and start a fresh one with the same owner rules. */
+    fun replace(create: () -> ReplaySession): ReplaySession {
+        session?.requestShutdown()
+        val fresh = create().also { it.submit(Control.START) }
+        session = fresh
+        return fresh
+    }
+
     override fun onCleared() {
-        current?.requestShutdown()
+        session?.requestShutdown()
     }
 }
 
 class MainActivity:ComponentActivity() {
-    private lateinit var session:ReplaySession
+    private lateinit var vm:ReplayViewModel
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         val stress=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("stress12",false)
@@ -51,8 +67,8 @@ class MainActivity:ComponentActivity() {
             channel("ECG",SignalKind.ECG,"mV",360),
             channel("Pleth",SignalKind.PLETH,"a.u.",125),
             channel("Resp",SignalKind.IMPEDANCE_RESP,"a.u.",50)))
-        // A deterministic visible gap near 6 s in ECG (synthetic, not an alarm).
-        val faults=if(stress)emptyList() else (55L..61L).map{Fault("ECG",it,FaultKind.DROP)}
+        // NORMAL keeps today's deterministic visible gap near 6 s in ECG.
+        val faults=if(stress)emptyList() else ReplayScenario.NORMAL.faults(plan)
         val profile=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("profile",false)
         val fastPlanner=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("fast_planner",false)
         val cursorPlanner=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("cursor_planner",false)
@@ -81,24 +97,36 @@ class MainActivity:ComponentActivity() {
             android.util.Log.i("SweepConfig",
                 "mode=$scenario style=$traceStyle stress=$stress cursor=$cursorPlanner fast=$fastPlanner")
         }
-        session = ViewModelProvider(this)[ReplayViewModel::class.java].getOrStart {
+        vm = ViewModelProvider(this)[ReplayViewModel::class.java]
+        val session = vm.getOrStart {
             ReplaySession(plan, MonotonicClock { SystemClock.elapsedRealtimeNanos() }, 17, faults,
                 profileEnabled = profile, fastPlanner = fastPlanner, cursorPlanner = cursorPlanner)
         }
         if (profile) android.util.Log.i("SweepLifecycle",
             "session=" + System.identityHashCode(session) + " state=" + session.status().state)
-        setContent { MaterialTheme(colorScheme=darkColorScheme()) { Lab(session,scenario,traceStyle,profile) } }
+        setContent {
+            val current = vm.session
+            MaterialTheme(colorScheme=darkColorScheme()) {
+                // New controls only for the normal Lab.
+                if (current != null)
+                    Lab(current, vm, plan, scenario, traceStyle, profile,
+                        fastPlanner, cursorPlanner, !stress && scenario == "full")
+            }
+        }
     }
     private fun channel(id:String,kind:SignalKind,unit:String,rate:Long)=
         RegularChannel(id,kind,unit,RegularTimeline(SampleRate(rate),0,rate*120+1))
     override fun onStop() {
-        if (::session.isInitialized && !isChangingConfigurations) session.submit(Control.PAUSE)
+        if (::vm.isInitialized && !isChangingConfigurations) vm.session?.submit(Control.PAUSE)
         super.onStop()
     }
 
 }
 
-@Composable private fun Lab(session:ReplaySession,scenario:String,traceStyle:TraceStyle,profile:Boolean) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun Lab(session:ReplaySession,vm:ReplayViewModel,plan:ReplayPlan,scenario:String,
+                            traceStyle:TraceStyle,profile:Boolean,fastPlanner:Boolean,cursorPlanner:Boolean,
+                            controls:Boolean) {
     var mode by rememberSaveable { mutableStateOf(ViewMode.SWEEP) }
     var status by remember { mutableStateOf(session.status()) }
     LaunchedEffect(session){while(true){status=session.status();delay(500)}}
@@ -146,32 +174,98 @@ class MainActivity:ComponentActivity() {
                 })
             }){Text(when(status.state){EngineState.RUNNING->"Pause";EngineState.PAUSED->"Resume";else->"Start"})}
             OutlinedButton(onClick={session.submit(Control.RESTART)}){Text("Restart")}
+            if(controls) OutlinedButton(onClick={session.submit(Control.STOP)}){Text("Stop")}
             OutlinedButton(onClick={mode=if(mode==ViewMode.SWEEP)ViewMode.SCROLL else ViewMode.SWEEP}){
                 Text(if(mode==ViewMode.SWEEP)"Scroll" else "Sweep")
             }
         }
-        if(scenario=="engine") {
-            Box(Modifier.weight(1f).fillMaxWidth())
-        } else if (scenario == "surface") {
-            AndroidView(
-                factory = { dev.sweepwave.android.WaveformSurface(it, session, traceStyle, profile) },
-                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
-                update = { it.setMode(mode) }
-            )
-        } else {
-            AndroidView(factory={WaveformView(it,session,scenario!="geometry",scenario=="draw",traceStyle,scenario!="no_grid",scenario!="grid_only",
-                when(scenario){"cached_grid"->"cached";"batched_grid"->"batched";else->"reference"},
-                if(BuildConfig.BUILD_TYPE=="benchmark")scenario+"/"+traceStyle.name else null,profile).apply {
-                    // Isolate Canvas backend cost without changing the replay or stroke.
-                    if (scenario == "software_view") setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-                }},
-                modifier=Modifier.weight(1f).fillMaxWidth().clipToBounds(),update={it.setMode(mode)})
+        // Scenario and mask live in the view model: they live and die with the session.
+        fun newSession(name:ReplayScenario)=ReplaySession(plan,
+            MonotonicClock { SystemClock.elapsedRealtimeNanos() }, 17, name.faults(plan),
+            profileEnabled=profile, fastPlanner=fastPlanner, cursorPlanner=cursorPlanner,
+            artifacts=name.artifacts)
+        // Mask bits as in FilterProfile: 1 high-pass, 2 notch, 4 low-pass.
+        fun filtersFor(m:Int):Map<String,List<FilterStage>> {
+            if(m==0)return emptyMap()
+            return plan.channels.associate { ch ->
+                val p=FilterProfile.entries.first { it.id == ch.id }
+                ch.id to p.stages(m and p.usableMask(50.0), 50.0)
+            }
+        }
+        if(controls) {
+            Text("Signal (synthetic)",color=Color(0xFFB8C7D5),style=MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                ReplayScenario.entries.forEach { entry ->
+                    FilterChip(selected = vm.signal==entry, onClick = {
+                        vm.signal=entry
+                        val fresh=vm.replace { newSession(entry) }
+                        if(vm.mask!=0) fresh.setDisplayFilters(filtersFor(vm.mask))
+                    }, label = { Text(entry.label) })
+                }
+            }
+            Text("Display filter (view only)",color=Color(0xFFB8C7D5),style=MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                listOf(1 to "High-pass", 2 to "Notch 50 Hz", 4 to "Low-pass").forEach { (bit, label) ->
+                    FilterChip(selected = (vm.mask and bit) != 0, onClick = {
+                        vm.mask = vm.mask xor bit
+                        session.setDisplayFilters(filtersFor(vm.mask))
+                    }, label = { Text(label) })
+                }
+            }
+            if(vm.mask!=0) {
+                val settling=plan.channels.mapNotNull { ch ->
+                    val p=FilterProfile.entries.first { it.id == ch.id }
+                    val stages=p.stages(vm.mask and p.usableMask(50.0), 50.0)
+                    if(stages.isEmpty())null
+                    else "${p.id} %.1f s".format(Locale.US,DisplayFilter(p.rate,stages).settlingSamples.toDouble()/p.rateHz)
+                }.joinToString(", ")
+                Text("Settling after a start or gap: $settling",
+                    color=Color(0xFFB8C7D5),style=MaterialTheme.typography.bodySmall)
+            }
+        }
+        // WaveformView keeps its session, so the views are re-created with the session.
+        key(session) {
+            if(scenario=="engine") {
+                Box(Modifier.weight(1f).fillMaxWidth())
+            } else if (scenario == "surface") {
+                AndroidView(
+                    factory = { dev.sweepwave.android.WaveformSurface(it, session, traceStyle, profile) },
+                    modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                    update = { it.setMode(mode) }
+                )
+            } else {
+                AndroidView(factory={WaveformView(it,session,scenario!="geometry",scenario=="draw",traceStyle,scenario!="no_grid",scenario!="grid_only",
+                    when(scenario){"cached_grid"->"cached";"batched_grid"->"batched";else->"reference"},
+                    if(BuildConfig.BUILD_TYPE=="benchmark")scenario+"/"+traceStyle.name else null,profile).apply {
+                        // Isolate Canvas backend cost without changing the replay or stroke.
+                        if (scenario == "software_view") setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+                    }},
+                    modifier=Modifier.weight(1f).fillMaxWidth().clipToBounds(),update={it.setMode(mode)})
+            }
+        }
+        if(controls) {
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                listOf(SampleQuality.MISSING to "Missing",SampleQuality.INVALID to "Invalid",
+                    SampleQuality.SATURATED to "Saturated",SampleQuality.WARMUP to "Settling"
+                ).forEach { (kind,label) ->
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        Box(Modifier.size(10.dp).background(Color(SpanStyle.color(kind))))
+                        Text(label,color=Color(0xFFB8C7D5),style=MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            Text("Bands mark time without usable samples. Nothing is filled in. Settling values are computed by the filter and not yet reliable.",
+                color=Color(0xFFB8C7D5),style=MaterialTheme.typography.bodySmall)
         }
         if(BuildConfig.BUILD_TYPE=="benchmark")Text("Benchmark: "+scenario+" / "+traceStyle.name,style=MaterialTheme.typography.labelSmall)
         val missing=status.channels.sumOf{it.counts.missing}
         val late=status.channels.sumOf{it.counts.late}
+        val invalid=status.channels.sumOf{it.counts.invalid}
+        val saturated=status.channels.sumOf{it.counts.saturated}
         Text("${mode.name} · ${status.state.name} · 6 s window",color=Color(0xFFE2EBF4),style=MaterialTheme.typography.labelMedium)
-        Text("Missing slots: $missing  |  Late: $late  |  Lag: ${status.lagNs/1_000_000} ms",
+        Text("Missing slots: $missing  |  Late: $late  |  Lag: ${status.lagNs/1_000_000} ms"+
+            if(invalid>0)"  |  Invalid: $invalid (saturated $saturated)" else "",
             color=Color(0xFFB8C7D5),style=MaterialTheme.typography.bodySmall)
     }
 }
