@@ -2,6 +2,7 @@ package dev.sweepwave.demo
 
 import android.os.Build
 import android.os.Bundle
+import android.os.Debug
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -24,6 +25,12 @@ import dev.sweepwave.android.WaveformSurface
 import dev.sweepwave.poc.api.*
 import dev.sweepwave.poc.engine.EngineState
 import dev.sweepwave.poc.session.*
+import dev.sweepwave.poc.signal.FilterProfile
+import dev.sweepwave.poc.signal.FilterStage
+import dev.sweepwave.poc.signal.Response
+import dev.sweepwave.poc.signal.isValidFrequency
+import dev.sweepwave.poc.source.ReplayScenario
+import dev.sweepwave.poc.source.expectedCounts
 import dev.sweepwave.poc.time.*
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -32,47 +39,126 @@ private val mint = Color(0xFF68E1B4)
 private val muted = Color(0xFFB5C7D6)
 private val amber = Color(0xFFFFCE7A)
 
-private class Trial(val heavy: Boolean, val seconds: Int, val smooth: Boolean) {
+// Mixed-rate workload: M1..M12, kinds ECG, PLETH, RESP in turn.
+private val MIXED_RATES = longArrayOf(50, 100, 125, 200, 250, 300, 360, 400, 500, 500, 750, 1000)
+private val MIXED_KINDS = listOf(SignalKind.ECG, SignalKind.PLETH, SignalKind.IMPEDANCE_RESP)
+
+private fun ms(v: Long) = "%.1f ms".format(Locale.US, v / 1e6)
+
+/** p50/p95/max as "p50 A   p95 B   max C ms", same index rule as the old delay p95. */
+private fun timing(values: LongArray): String {
+    if (values.isEmpty()) return "Unavailable"
+    val sorted = values.sortedArray()
+    fun num(v: Long) = "%.1f".format(Locale.US, v / 1e6)
+    fun at(pct: Int) = num(sorted[(maxOf(1, sorted.size * pct) - 1) / 100])
+    return "p50 " + at(50) + "   p95 " + at(95) + "   max " + num(sorted[sorted.size - 1]) + " ms"
+}
+
+private class Trial(
+    val workload: Int, val seconds: Int, val smooth: Boolean,
+    val filterOn: Boolean, val allStates: Boolean, val pssBeforeKb: Long
+) {
     private fun channel(name:String, kind:SignalKind, hz:Long) = RegularChannel(
         name, kind, if(kind == SignalKind.ECG) "mV" else "a.u.",
         RegularTimeline(SampleRate(hz),0,hz*seconds+1))
-    val plan = ReplayPlan(if(heavy) (1..12).map { channel("S$it",SignalKind.ECG,1000) }
-        else listOf(channel("ECG",SignalKind.ECG,360),channel("Pleth",SignalKind.PLETH,125),
-            channel("Resp",SignalKind.IMPEDANCE_RESP,50)), heavy)
+    val plan = ReplayPlan(when(workload) {
+        1 -> (1..12).map { channel("S$it",SignalKind.ECG,1000) }
+        2 -> MIXED_RATES.mapIndexed { i, hz -> channel("M${i + 1}", MIXED_KINDS[i % 3], hz) }
+        else -> listOf(channel("ECG",SignalKind.ECG,360),channel("Pleth",SignalKind.PLETH,125),
+            channel("Resp",SignalKind.IMPEDANCE_RESP,50))
+    }, workload >= 1)
+    val faults = if(allStates) ReplayScenario.MIXED.faults(plan) else emptyList()
+    // Per kind: the profile's high-pass, 50 Hz notch for ECG and PLETH, low-pass,
+    // dropping any stage whose frequency is not valid at this channel's rate.
+    val filters: Map<String, List<FilterStage>> = plan.channels.associate { ch ->
+        val profile = when(ch.kind) {
+            SignalKind.ECG -> FilterProfile.ECG
+            SignalKind.PLETH -> FilterProfile.PLETH
+            SignalKind.IMPEDANCE_RESP -> FilterProfile.RESP
+        }
+        ch.id to buildList {
+            if(isValidFrequency(ch.timeline.rate,profile.highPassHz))
+                add(FilterStage(Response.HIGH_PASS,profile.highPassHz))
+            if(ch.kind != SignalKind.IMPEDANCE_RESP && isValidFrequency(ch.timeline.rate,50.0))
+                add(FilterStage(Response.NOTCH,50.0))
+            if(isValidFrequency(ch.timeline.rate,profile.lowPassHz))
+                add(FilterStage(Response.LOW_PASS,profile.lowPassHz))
+        }
+    }
     val style = if(smooth) TraceStyle.PAIRED_AA else TraceStyle.LOSSLESS_HAIRLINE
-    val session = ReplaySession(plan,MonotonicClock { SystemClock.elapsedRealtimeNanos() },17)
+    val session = ReplaySession(plan,MonotonicClock { SystemClock.elapsedRealtimeNanos() },17,faults)
     val started = SystemClock.elapsedRealtime()
-    val title = (if(heavy) "12 ECG × 1,000 Hz" else "ECG 360 • Pleth 125 • Resp 50 Hz") +
-        " / $seconds s / " + if(smooth) "Smooth" else "Hairline"
+    val title = ((when(workload) {
+        1 -> "12 ECG × 1,000 Hz"
+        2 -> "12 channels, 50 to 1,000 Hz"
+        else -> "ECG 360 • Pleth 125 • Resp 50 Hz"
+    }) + " / $seconds s / " + if(smooth) "Smooth" else "Hairline") +
+        (if(filterOn) " / filter on" else "") + (if(allStates) " / all states" else "")
     // Count unique 100 ms replay positions, including the sample at time zero.
     private val ages = LongArray(seconds*10+1) { -1L }
+    // Frame work from onFrameWork: end and work time of each posted frame; extra frames counted only.
+    private val frameCap = seconds*12+50
+    private val frameEndNs = LongArray(frameCap)
+    private val frameWorkNs = LongArray(frameCap)
+    private var frameCount = 0
+    @Volatile var maxLagNs = 0L
     @Synchronized fun posted(time:Long,age:Long) {
         if(time !in 0..plan.recordEndNs || time % 100_000_000L != 0L) return
         val index=(time/100_000_000L).toInt()
         if(ages[index]<0) ages[index]=age
     }
+    @Synchronized fun frameWork(endNs:Long,workNs:Long) {
+        // Ignore frames before the first visible sample: the 500 ms start delay
+        // before it would otherwise give a wrong long gap.
+        if(count()==0) return
+        frameCount++
+        if(frameCount<=frameCap) {
+            frameEndNs[frameCount-1]=endNs
+            frameWorkNs[frameCount-1]=workNs
+        }
+    }
     @Synchronized fun count() = ages.count { it>=0 }
     @Synchronized fun finalPosted() = ages.last()>=0
-    @Synchronized fun report(reason:String):String {
+    @Synchronized fun report(reason:String,pssAfterKb:Long):String {
         val st=session.status()
         val complete=st.state==EngineState.ENDED && st.watermarkNs==plan.recordEndNs &&
             st.frontierNs==plan.endCutoffNs && st.error==null
         val counts=st.channels.map { it.counts }
         val expected=plan.channels.sumOf { it.timeline.sampleCount }
         val validTotal=counts.sumOf { it.valid }
-        val intact=complete && st.channels.all { ch ->
-            val n=plan.channels.first { it.id==ch.id }.timeline.sampleCount
-            ch.counts.run { valid==n && attempted==n && accounted==n && pending==0 }
+        // Intact: complete and every channel matches expectedCounts(channel, faults), with a clean tally.
+        val intact=complete && plan.channels.all { ch ->
+            val e=expectedCounts(ch,faults)
+            val c=st.channels.first { it.id==ch.id }.counts
+            c.run { valid==e.valid && invalid==e.invalid && missing==e.missing &&
+                accounted==attempted && pending==0 && overflow==0L }
         }
+        val plannedInvalid=plan.channels.sumOf { expectedCounts(it,faults).invalid }
+        val plannedMissing=plan.channels.sumOf { expectedCounts(it,faults).missing }
         val posted=ages.filter { it>=0 }.sorted()
         val p95=if(posted.isEmpty()) "Unavailable" else "%.1f ms".format(Locale.US,
             posted[(posted.size*95-1)/100]/1e6)
+        val stored=frameCount.coerceAtMost(frameCap)
+        val gaps=LongArray((stored-1).coerceAtLeast(0)) { frameEndNs[it+1]-frameEndNs[it] }
+        val work=frameWorkNs.copyOf(stored)
+        val ups=if(frameCount<2 || stored<2) "Unavailable" else {
+            val span=frameEndNs[stored-1]-frameEndNs[0]
+            if(span<=0) "Unavailable"
+            else "%.1f".format(Locale.US,(stored - 1) * 1e9 / span)
+        }
         return buildString {
             appendLine(reason + "  •  " + Build.MODEL + " / Android " + Build.VERSION.RELEASE)
             appendLine(title)
             appendLine()
-            appendLine(if(intact) "All input samples accounted for" else "Sample check incomplete or failed")
+            if(faults.isEmpty())
+                appendLine(if(intact) "All input samples accounted for" else "Sample check incomplete or failed")
+            else
+                appendLine(if(intact) "Samples match the planned faults" else "Sample check incomplete or failed")
             appendLine("$validTotal of $expected valid samples")
+            if(faults.isNotEmpty()) {
+                appendLine("Planned faults: $plannedInvalid invalid, $plannedMissing missing")
+                appendLine("Saturated ${counts.sumOf { it.saturated }}   Settling at source ${counts.sumOf { it.warmup }}")
+            }
             appendLine("Missing ${counts.sumOf { it.missing }}   Late ${counts.sumOf { it.late }}   Overflow ${counts.sumOf { it.overflow }}")
             appendLine()
             appendLine(if(!complete) "Display test incomplete" else if(posted.size==ages.size)
@@ -80,6 +166,14 @@ private class Trial(val heavy: Boolean, val seconds: Int, val smooth: Boolean) {
             appendLine("${posted.size} of ${ages.size} scheduled updates posted")
             appendLine("P95 publication-to-post delay   $p95")
             appendLine("Target   10 updates per second")
+            appendLine()
+            appendLine("Updates per second   $ups")
+            appendLine("Time between updates   " + timing(gaps))
+            appendLine("Drawing time per update   " + timing(work))
+            appendLine("Largest replay lag   " + ms(maxLagNs))
+            appendLine("Memory (PSS)   " + "before %.1f MB, after %.1f MB".format(Locale.US,
+                pssBeforeKb/1024.0,pssAfterKb/1024.0))
+            appendLine("Fixed delay before display   500 ms (watermark)")
             appendLine()
             append("Synthetic replay • SurfaceView • " + BuildConfig.BUILD_TYPE)
         }
@@ -93,7 +187,9 @@ class StressActivity : ComponentActivity() {
 
     private fun end(reason:String) {
         val t=running ?: return
-        val text=t.report(reason)
+        // PSS before the session is shut down, as the task asks.
+        val pssAfter=Debug.getPss()
+        val text=t.report(reason,pssAfter)
         running=null
         t.session.requestShutdown()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -117,9 +213,11 @@ class StressActivity : ComponentActivity() {
         result=savedInstanceState?.getString("report")
         setContent {
             MaterialTheme(colorScheme=darkColorScheme(primary=mint,background=Color(0xFF101924))) {
-                var heavy by remember { mutableStateOf(false) }
+                var workload by remember { mutableStateOf(0) }
                 var smooth by remember { mutableStateOf(false) }
                 var seconds by remember { mutableIntStateOf(15) }
+                var filterOn by remember { mutableStateOf(false) }
+                var allStates by remember { mutableStateOf(false) }
                 val t=running
                 val report=result
                 BackHandler(t!=null || report!=null) {
@@ -130,11 +228,15 @@ class StressActivity : ComponentActivity() {
                     if(t!=null) {
                         var elapsed by remember(t) { mutableLongStateOf(0) }
                         LaunchedEffect(t) {
+                            // Filter choice applies before the START command.
+                            if(t.filterOn) t.session.setDisplayFilters(t.filters)
                             t.session.submit(Control.START)
                             var endedAt=0L
                             while(running===t) {
                                 elapsed=SystemClock.elapsedRealtime()-t.started
-                                when(t.session.status().state) {
+                                val status=t.session.status()
+                                if(status.lagNs>t.maxLagNs) t.maxLagNs=status.lagNs
+                                when(status.state) {
                                     EngineState.ENDED -> {
                                         if(endedAt==0L) endedAt=elapsed
                                         if(t.finalPosted()) end("Complete")
@@ -157,7 +259,7 @@ class StressActivity : ComponentActivity() {
                             if (constraints.maxHeight < (rows+1)*gap + rows*17 || constraints.maxWidth < 2*gap+20) {
                                 LaunchedEffect(t) { end("Plot too small. Try portrait or fewer channels.") }
                             } else {
-                                AndroidView(factory={ WaveformSurface(it,t.session,t.style,false,t::posted) },
+                                AndroidView(factory={ WaveformSurface(it,t.session,t.style,false,t::posted,t::frameWork) },
                                     modifier=Modifier.fillMaxSize())
                             }
                         }
@@ -171,7 +273,10 @@ class StressActivity : ComponentActivity() {
                             if(report!=null) {
                                 val clipboard=LocalClipboardManager.current
                                 Text(report,color=Color.White)
-                                Text("A posted update is a frame sent to Android. This does not measure when the screen displayed it.",color=muted)
+                                Text("A posted update is a frame sent to Android. This does not measure when the screen displayed it. " +
+                                    "Updates per second is the rate of new waveform frames (the replay makes 10 per second). " +
+                                    "It is not the refresh rate of the screen. " +
+                                    "Drawing time covers locking, drawing and posting on the worker thread.",color=muted)
                                 Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                                     Button(onClick={result=null}) { Text("New test") }
                                     OutlinedButton(onClick={clipboard.setText(AnnotatedString(report))}) { Text("Copy results") }
@@ -179,16 +284,25 @@ class StressActivity : ComponentActivity() {
                             } else {
                                 Text("Measure how this device handles a six-second waveform sweep. No sensors needed.",color=muted)
                                 Text("Workload",color=mint)
-                                Choice(listOf("3 channels","12 channels"),if(heavy) 1 else 0){heavy=it==1}
-                                Text(if(heavy) "12 synthetic ECG streams at 1,000 Hz each. Use portrait for more room." else "ECG 360 Hz, pleth 125 Hz and respiration 50 Hz.",color=muted)
+                                Choice(listOf("3 channels","12 channels","12 mixed rates"),workload){workload=it}
+                                Text(when(workload) {
+                                    1 -> "12 synthetic ECG streams at 1,000 Hz each. Use portrait for more room."
+                                    2 -> "12 mixed-rate streams from 50 to 1,000 Hz."
+                                    else -> "ECG 360 Hz, pleth 125 Hz and respiration 50 Hz."
+                                },color=muted)
                                 Text("Stroke",color=mint)
                                 Choice(listOf("Hairline","Smooth"),if(smooth) 1 else 0){smooth=it==1}
                                 Text("Duration",color=mint)
                                 Choice(listOf("15 s","30 s","60 s"),listOf(15,30,60).indexOf(seconds)){seconds=listOf(15,30,60)[it]}
+                                Text("Display filter",color=mint)
+                                Choice(listOf("Filter off","Filter on"),if(filterOn) 1 else 0){filterOn=it==1}
+                                Text("Signal",color=mint)
+                                Choice(listOf("No faults","All states"),if(allStates) 1 else 0){allStates=it==1}
                                 Text("Keep the app open and hold the device in one orientation. Leaving the screen interrupts the test.",color=muted)
                                 Button(onClick={
                                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                    running=Trial(heavy,seconds,smooth)
+                                    // PSS before the session is made.
+                                    running=Trial(workload,seconds,smooth,filterOn,allStates,Debug.getPss())
                                 },modifier=Modifier.fillMaxWidth()) { Text("Start test") }
                                 if(prefs.contains("last")) TextButton(onClick={result=prefs.getString("last",null)}) { Text("Last result") }
                             }
