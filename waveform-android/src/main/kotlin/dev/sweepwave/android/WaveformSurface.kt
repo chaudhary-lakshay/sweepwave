@@ -15,7 +15,8 @@ class WaveformSurface(
     private val session: ReplaySession,
     private val style: TraceStyle,
     private val profile: Boolean,
-    private val onFramePosted: ((Long, Long) -> Unit)? = null
+    private val onFramePosted: ((Long, Long) -> Unit)? = null,
+    private val onFrameWork: ((Long, Long) -> Unit)? = null
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private data class Layout(val w: Int, val h: Int, val mode: ViewMode)
     private var layoutSpec = Layout(0, 0, ViewMode.SWEEP)
@@ -39,7 +40,7 @@ class WaveformSurface(
         check(worker == null)
         val scene = WaveformScene(session, resources.displayMetrics.density, style, profile,
             profileTag = "SweepWorkerProfile")
-        worker = Worker(holder, scene, session, profile, onFramePosted).also { it.start() }
+        worker = Worker(holder, scene, session, profile, onFramePosted, onFrameWork).also { it.start() }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -67,7 +68,8 @@ class WaveformSurface(
         private val scene: WaveformScene,
         private val session: ReplaySession,
         private val profile: Boolean,
-        private val onFramePosted: ((Long, Long) -> Unit)?
+        private val onFramePosted: ((Long, Long) -> Unit)?,
+        private val onFrameWork: ((Long, Long) -> Unit)?
     ) : Thread("sweep-surface") {
         @Volatile var stopping = false
         @Volatile var request: Layout? = null
@@ -131,6 +133,9 @@ class WaveformSurface(
                     target.unlockCanvasAndPost(canvas)
                 }
                 seen = version
+                // Frame work: post end time and duration before lock to after post, both in ns.
+                val postedEnd = System.nanoTime()
+                onFrameWork?.invoke(postedEnd, postedEnd - start)
                 // Monotonic replay time and publication-to-post delay, both in ns.
                 onFramePosted?.invoke(lease.meta(0).watermarkNs, System.nanoTime() - lease.publishedAtNs)
                 if (profile) {

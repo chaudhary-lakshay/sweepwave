@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
+import dev.sweepwave.poc.api.SampleQuality
 import dev.sweepwave.poc.api.SignalKind
 import dev.sweepwave.poc.geometry.ViewMode
 import dev.sweepwave.poc.geometry.Viewport
@@ -13,6 +14,7 @@ import dev.sweepwave.poc.session.Attachment
 import dev.sweepwave.poc.session.DrawLease
 import dev.sweepwave.poc.session.ReplaySession
 import dev.sweepwave.poc.time.NS_PER_SECOND
+import java.util.Locale
 
 /** Main-thread reference renderer. Core frame ownership is limited to onDraw. */
 class WaveformView(context: Context, private val session: ReplaySession, private val renderEnabled:Boolean=true, private val forceRedraw:Boolean=false, private val traceStyle:TraceStyle=TraceStyle.REFERENCE, private val showGrid:Boolean=true, private val showTrace:Boolean=true, private val gridBackend:String="reference", timingName:String?=null, private val profileEnabled:Boolean=false) : View(context) {
@@ -119,6 +121,18 @@ internal class WaveformScene(
     private val defaultLabelHeight = (26 * density).toInt().coerceAtLeast(20)
     private var labelHeight = defaultLabelHeight
     private val gap = (8 * density).toInt().coerceAtLeast(4)
+    // Prepared once: no per-frame allocations beyond what lease.span returns.
+    private val spanColors = SampleQuality.entries.map { SpanStyle.color(it) }.toIntArray()
+    private val spanFills = spanColors.map { Color.argb(77, Color.red(it), Color.green(it), Color.blue(it)) }.toIntArray()
+    private val spanLabels = SampleQuality.entries.map { SpanStyle.label(it) }.toTypedArray()
+    private val spanPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val barHeight = (4 * density).toInt().coerceAtLeast(3).toFloat()
+    private val rateText = session.plan.channels.map { c ->
+        val r = c.timeline.rate
+        if (r.numerator % r.denominator == 0L) "${r.numerator / r.denominator}"
+        else String.format(Locale.US, "%.2f", r.numerator.toDouble() / r.denominator)
+            .trimEnd('0').trimEnd('.')
+    }
     fun viewports(width:Int, height:Int, mode:ViewMode): Map<String,Viewport>? {
         val w=width-2*gap
         val count = session.plan.channels.size
@@ -150,10 +164,12 @@ internal class WaveformScene(
             val top=gap+i*(rowHeight+gap)
             val c=session.plan.channels.first{it.id==m.channelId}
             val color=colors[i%colors.size]
-            paint.style=Paint.Style.FILL;paint.isAntiAlias=true;paint.color=color
+            paint.style=Paint.Style.FILL;paint.isAntiAlias=true
+            paint.color=Color.rgb(236, 242, 248)
             paint.textSize=labelHeight*0.62f
             val availability=status.channels.firstOrNull{it.id==c.id}?.availability?.name?.replace('_',' ') ?: "WAITING"
-            canvas.drawText("${c.id.uppercase()}  •  ${c.unit ?: "a.u."}  •  $availability",gap.toFloat(),top+labelHeight*0.72f,paint)
+            val filtered=if(session.displayFilters[c.id].isNullOrEmpty())"" else "  •  FILTERED VIEW"
+            canvas.drawText("${c.id.uppercase()}  •  ${c.unit ?: "a.u."}  •  ${rateText[i]} Hz  •  $availability$filtered",gap.toFloat(),top+labelHeight*0.72f,paint)
             canvas.save()
             canvas.translate(gap.toFloat(),(top+labelHeight).toFloat())
             canvas.clipRect(0f,0f,m.viewport.width.toFloat(),m.viewport.height.toFloat())
@@ -173,6 +189,7 @@ internal class WaveformScene(
             }
             if(profileEnabled)profLabelsGrid+=System.nanoTime()-channelStart
             if(showTrace)painters[i].draw(canvas,lease,i,paint,color,backgroundColor,showGrid)
+            if(showTrace)drawSpans(canvas,lease,i,m.viewport.width,m.viewport.height)
             canvas.restore()
         }
         if(profileEnabled){
@@ -184,6 +201,29 @@ internal class WaveformScene(
                 val p=painters.map{it.profile()}
                 android.util.Log.i(profileTag,"frames=$profFrames totalNs=$profTotal labelsGridNs=$profLabelsGrid copies=${p.sumOf{it.copies}} copyNs=${p.sumOf{it.copyNs}} reduceNs=${p.sumOf{it.reduceNs}} maskNs=${p.sumOf{it.maskNs}} traceSubmitNs=${p.sumOf{it.traceNs}} overlayNs=${p.sumOf{it.overlayNs}}")
             }
+        }
+    }
+
+    /** Translucent band, top bar and label over each not-VALID run; over the trace, inside the plot. */
+    private fun drawSpans(canvas:Canvas,lease:DrawLease,channel:Int,width:Int,height:Int) {
+        val n=lease.spanCount(channel)
+        if(n==0)return
+        val p=spanPaint
+        // The band label follows the label height at every draw.
+        p.textSize=labelHeight*0.5f
+        val w=width.toFloat();val h=height.toFloat()
+        for(k in 0 until n) {
+            val sp=lease.span(channel,k)
+            var x0=sp.x0.coerceIn(0f,w)
+            var x1=sp.x1.coerceIn(0f,w)
+            if(x1-x0<1f)x1=x0+1f
+            if(x1>w){x1=w;if(x1-x0<1f)x0=x1-1f}
+            p.color=spanFills[sp.kind.ordinal]
+            canvas.drawRect(x0,0f,x1,h,p)
+            p.color=spanColors[sp.kind.ordinal]
+            canvas.drawRect(x0,0f,x1,barHeight,p)
+            val text=spanLabels[sp.kind.ordinal]
+            if(p.measureText(text)+8f<=x1-x0)canvas.drawText(text,x0+4f,barHeight+p.textSize,p)
         }
     }
 }
