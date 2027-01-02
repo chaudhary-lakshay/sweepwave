@@ -18,18 +18,31 @@ fun isValidFrequency(rate: SampleRate, hz: Double): Boolean {
 /**
  * Single-channel, ordered, regular-rate processing. Feed each committed slot exactly once.
  * A missing slot stays missing. Restart a new epoch with reset(). No interpolation.
+ * With markWarmup, the first [settlingSamples] computed outputs after every start are
+ * returned as WARMUP; values never change. N is a fixed rule from the coefficients alone
+ * (docs/sample-states.md rule 12), not tuned to a signal.
  */
-class DisplayFilter(rate: SampleRate, stages: List<FilterStage>) {
+class DisplayFilter(rate: SampleRate, stages: List<FilterStage>, private val markWarmup: Boolean = false) {
     init {
         // The single frequency check for every stage; the UI decides usability with isValidFrequency.
         require(stages.all { isValidFrequency(rate, it.hz) }) { "Frequency must be below Nyquist" }
     }
     private val sections = stages.map { Biquad(rate.numerator.toDouble()/rate.denominator, it) }
     private var previous: Long? = null
+    // Rule 12: N = ceil(ln 0.01 / ln r), r the largest pole radius over all stages, 0 without stages.
+    val settlingSamples: Int = if (sections.isEmpty()) 0 else {
+        val r = sections.maxOf { section ->
+            val disc = section.a1 * section.a1 - 4 * section.a2
+            if (disc < 0) sqrt(section.a2) else (abs(section.a1) + sqrt(disc)) / 2
+        }
+        ceil(ln(0.01) / ln(r)).toInt()
+    }
+    private var computedSinceStart = 0
 
     fun reset() {
         previous = null
         sections.forEach { it.primed = false }
+        computedSinceStart = 0
     }
 
     fun process(raw: GeneratedSample): GeneratedSample {
@@ -49,7 +62,12 @@ class DisplayFilter(rate: SampleRate, stages: List<FilterStage>) {
                 return raw.copy(value=Double.NaN, quality=SampleQuality.INVALID)
             }
         }
-        return raw.copy(value=x)
+        computedSinceStart++
+        return if (markWarmup && computedSinceStart <= settlingSamples) {
+            raw.copy(value=x, quality=SampleQuality.WARMUP)
+        } else {
+            raw.copy(value=x)
+        }
     }
 
     // Normalized two-pole Butterworth cutoffs or a fixed-Q notch.
@@ -58,8 +76,8 @@ class DisplayFilter(rate: SampleRate, stages: List<FilterStage>) {
         private val b0: Double
         private val b1: Double
         private val b2: Double
-        private val a1: Double
-        private val a2: Double
+        val a1: Double
+        val a2: Double
         var primed = false
         private var x1=0.0
         private var x2=0.0
