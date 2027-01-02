@@ -255,7 +255,7 @@ The Python copy of DisplayFilter equals the Kotlin class in all 12 cases (257, 3
 ST level is measured against the value 0.15 s before the peak.
 
 - The 0.5 Hz display high-pass is not fit for reading ST or wide beats: it halves a raised ST segment and makes a wide beat look followed by a deep depression. It is used only on the synthetic Filters screen. It must not reach analysis, and a later ECG screen that uses it must say so.
-- **Restart after a gap:** if the signal returns in the middle of a QRS, the high-pass is wrong by up to 1.0 mV and needs 1.4 s to come within 0.05 mV. If it returns between beats, 0.1 mV and 0.4 s at most. These values are marked VALID; WARMUP was never set in the 12 cases. Notch and low-pass: 0.12 mV at most, for one sample.
+- **Restart after a gap:** if the signal returns in the middle of a QRS, the high-pass is wrong by up to 1.0 mV and needs 1.4 s to come within 0.05 mV. If it returns between beats, 0.1 mV and 0.4 s at most. These values are marked VALID; WARMUP was never set in the 12 cases. Notch and low-pass: 0.12 mV at most, for no longer than 4 ms.
 - H and R change no sample, so they add no distortion.
 
 ## Decisions
