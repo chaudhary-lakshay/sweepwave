@@ -2,7 +2,7 @@
 
 Status: finished. The sections up to "Results" were committed before any candidate was run on set A, E1, E2 or the synthetic challenges; no rule, grid or limit changed afterwards.
 
-**Outcome: R (accept windows with two kinds of beats) fails its choice rule and is dropped. H (refuse repeated values) passes all its limits and is recommended for a later test on new records. Both are off. The app keeps the present check.**
+**Outcome: R (accept windows with two kinds of beats) fails its choice rule and is dropped. H (refuse repeated values) passes its limits and is recommended for a later test on new records. What that shows is few false refusals on seen records; that it finds exactly repeated values follows from its definition, and real dropouts are untested. Both are off. The app keeps the present check.**
 
 Offline research only. No app, Kotlin, device, screen or default changes. No training, no download. Not for diagnosis.
 
@@ -182,7 +182,7 @@ H passes H1 and H2. All of it is exploratory.
 | H1 newly refused, E2 | 0.5% | 0 of 5382 |
 | H1 worst record | 2% | 1.0% (I16, 3 windows) |
 | H1 newly kept | 0 | 0 |
-| H2 repeated values of 0.25 s and longer | 95% refused | 694 of 694 at each of five lengths |
+| H2 repeated values of 0.25 s and longer | 95% refused | 694 of 694 at each of five lengths (true by definition of H, so a check of the code, not evidence) |
 
 Scored windows and full coverage, original against H:
 
@@ -275,18 +275,27 @@ ST level is measured against the value 0.15 s before the peak.
 
 ## Checks and attribution
 
-- The reviewer's own programs give the same rows for D (4,776 windows), the same choice, and the same counts in all 34 challenge cells. The Python check equals the verified port in 6,143 windows.
-- A second run gave identical files for E1, E2, the challenges, the limits and the distortion.
-- Qwen 4 35B (Andorra) wrote gate_lab.py, gate_challenge.py and gate_lab_score.py with their tests, in three briefs with two retries each, and one correction brief with one retry. The reviewer wrote this document, the briefs, and the separate check programs, and edited none of the Qwen files.
+- The reviewer's own programs give the same decisions and counts in all 18,516 INCART windows (D, E1, E2 and the noise sets), the same choice, and the same counts in all 34 challenge cells.
+- Kotlin itself gives the same decision in all 13,156 windows of set A. The missed and false counts of set A come from the same code as the checked INCART counts and were not recomputed separately.
+- A second run gave identical files for all 14 results.
+- Qwen 4 35B (Andorra) wrote gate_lab.py, gate_challenge.py and gate_lab_score.py with their tests, in three briefs (the first two shared two retries, the third used two). Two more corrections of the scorer, for faults that showed only on real data, went out as a fourth brief with one retry. In substance that is four corrections of the scorer, more than the agreed two per brief. The reviewer wrote this document, the briefs, and the separate check programs, and edited none of the Qwen files.
 - Faults found in review and corrected before the results above: edge samples counted twice in the resampler, a wrong rate in the distortion rows, a comparison of unmixed with 6 dB values in Q6, the time unit of the INCART beats, and empty values for gap cells.
 
 SHA-256 of the result files (not in Git):
 
 | File | SHA-256 |
 |---|---|
+| d_none.json | 579d315898b268f487b8922d2f5bcd4b95105e36fc1ea38a533930f119f050fa |
+| d_12.json | 12012bb00f8428f167797fe6e414c86fa6917b3505374d891a3812ec1d6c7fbe |
+| d_6.json | f9fbacc258564c034aa7944c53808b4adfec1ab722890eee7e4fbd33df12d895 |
+| a_none.json | d185edc76c073d30110c61c3d77a72e7e45236ec460b6b8c95d40cfca4ab8c3f |
+| a_12.json | ac6d08db67bab9fd567a0589875c585865f51094dd0ac1deb59c63bc056fa39e |
+| a_6.json | f536e36cc3edf6559e9b86c2e8e4f4a0e26be93029af08a50e40dcf6b7758dcf |
 | choice.json | 886ab9424097a70299257360bf57008324ef076e7244a89a4eb2f625afd6566b |
 | limits.json | 3d8103633704ae2e930a56a136153353c57487b3e9ee85028ea47c50d51b70f0 |
 | ch.json | 5ef0536fb7021b8ecfd6614dc85423e6ea74dc511d6b814aaaf2fbf6f7aea406 |
 | distort.json | 36a4005d4031b53ae4b1370dcd45eccff0b73c571003353bb3cc2fffa69e3967 |
 | e1_none.json | 8abf151a33128c2437d63c1003866c54d071e85e8a1fb2b1873cc809e94848a0 |
+| e1_12.json | 1cf95d5b2ba5aab97ff8b136f1f2b07defeaefafdc5eb52644446765b76bd669 |
+| e1_6.json | 9e3763420892f9de28dccade5a24278f007d76caa505909d76505eccb0195fc5 |
 | e2_none.json | ca5d0f6bf42bbb8a7cf3357c82f594fe05404791aaf6c63d49243b615e4ee890 |
