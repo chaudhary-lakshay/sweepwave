@@ -1,5 +1,6 @@
 package dev.sweepwave.demo
 
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -62,6 +63,11 @@ class MainActivity:ComponentActivity() {
     private lateinit var vm:ReplayViewModel
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        // Benchmark-only: fixed orientation for probe runs; the device setting is not touched.
+        if(BuildConfig.BUILD_TYPE=="benchmark") when(intent.getStringExtra("orientation")) {
+            "landscape"->requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "portrait"->requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         val stress=BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("stress12",false)
         val plan=if(stress)ReplayPlan((1..12).map{channel("S"+it,SignalKind.ECG,"mV",1000)},true) else ReplayPlan(listOf(
             channel("ECG",SignalKind.ECG,"mV",360),
@@ -91,6 +97,21 @@ class MainActivity:ComponentActivity() {
                 android.util.Log.i("SweepRaster",result)
                 runOnUiThread{setContent{Text(result)}}
             }.start()
+            return
+        }
+        if(BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("hw_probe",false)) {
+            // The hardware renderer needs API 29; below that the probe cannot run.
+            if(android.os.Build.VERSION.SDK_INT>=29) {
+                setContent { Text("Hardware probe running") }
+                Thread {
+                    val result=try{HardwareProbe.run(intent.getStringExtra("hw_part") ?: "all")}catch(t:Throwable){
+                        android.util.Log.e("SweepHw","Probe failed",t)
+                        "FAIL "+t.message
+                    }
+                    android.util.Log.i("SweepHw",result)
+                    runOnUiThread{setContent{Text(result)}}
+                }.start()
+            } else android.util.Log.w("SweepHw","hw_probe needs API 29+")
             return
         }
         if (BuildConfig.BUILD_TYPE == "benchmark") {
@@ -254,8 +275,14 @@ class MainActivity:ComponentActivity() {
                         Text(label,color=Color(0xFFB8C7D5),style=MaterialTheme.typography.labelSmall)
                     }
                 }
+                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    Box(Modifier.size(10.dp).background(Color(SpanStyle.CLIP)))
+                    Text(SpanStyle.CLIP_LABEL,color=Color(0xFFB8C7D5),style=MaterialTheme.typography.labelSmall)
+                }
             }
-            Text("Bands mark time without usable samples. Nothing is filled in. Settling values are computed by the filter and not yet reliable.",
+            Text("Bands mark time without usable samples. Nothing is filled in. Settling values are computed by the filter and not yet reliable. " +
+                "White bars on the edge: trace beyond the axis, no sample is lost.",
                 color=Color(0xFFB8C7D5),style=MaterialTheme.typography.bodySmall)
         }
         if(BuildConfig.BUILD_TYPE=="benchmark")Text("Benchmark: "+scenario+" / "+traceStyle.name,style=MaterialTheme.typography.labelSmall)

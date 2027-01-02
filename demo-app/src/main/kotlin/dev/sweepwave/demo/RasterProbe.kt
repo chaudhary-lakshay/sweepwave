@@ -10,6 +10,8 @@ import dev.sweepwave.android.WaveformPainter
 import dev.sweepwave.poc.api.*
 import dev.sweepwave.poc.geometry.*
 import dev.sweepwave.poc.session.*
+import dev.sweepwave.poc.signal.FilterProfile
+import dev.sweepwave.poc.signal.FilterStage
 import dev.sweepwave.poc.source.*
 import dev.sweepwave.poc.time.*
 import java.math.BigInteger
@@ -183,6 +185,68 @@ object RasterProbe {
         }
     }
 
+    /** Per-column ink counters shared by inkCheck and labInk. */
+    private class InkCounts {
+        var compared=0;var weak=0;var topDiff=0;var over1=0;var maxRows=0
+        var strong=0;var unmatched=0;var presenceDiff=0
+    }
+
+    /**
+     * The column rules of inkCheck, unchanged: two pictures, per-column first and last
+     * strong pixel, head columns within 3 px skipped. fatal turns an ink presence
+     * difference into check(), false counts it instead.
+     */
+    private fun inkCompare(a:Bitmap,b:Bitmap,reduced:WaveformPainter,paired:WaveformPainter,
+                           l:DrawLease,channel:Int,w:Int,h:Int,counts:InkCounts,fatal:Boolean) {
+        val px=IntArray(w*h);val qx=IntArray(w*h)
+        val m=l.meta(channel)
+        a.eraseColor(bg);b.eraseColor(bg)
+        reduced.draw(Canvas(a),l,channel,Paint(),fg,bg)
+        paired.draw(Canvas(b),l,channel,Paint(),fg,bg)
+        a.getPixels(px,0,w,0,0,w,h);b.getPixels(qx,0,w,0,0,w,h)
+        fun dist(p:Int,q:Int)=kotlin.math.abs(Color.red(p)-Color.red(q))+
+            kotlin.math.abs(Color.green(p)-Color.green(q))+kotlin.math.abs(Color.blue(p)-Color.blue(q))
+        val half=dist(fg,bg)/2
+        val rRows=IntArray(h);val pRows=IntArray(h)
+        fun hasStrong(other:IntArray,w:Int,h:Int,x:Int,y:Int):Boolean {
+            for(dy in -1..1)for(dx in -1..1) {
+                val yy=y+dy;val xx=x+dx
+                if(xx>=0 && xx<w && yy>=0 && yy<h && dist(other[yy*w+xx],bg)>=half)return true
+            }
+            return false
+        }
+        for(x in 0 until w) {
+            if(kotlin.math.abs(x+0.5f-(m.headX?:-100f))<=3f)continue
+            var anyReduced=false;var anyPaired=false
+            var rTop=-1;var rBot=-1;var pTop=-1;var pBot=-1
+            var rn=0;var pn=0
+            for(y in 0 until h) {
+                val dr=dist(px[y*w+x],bg);val dp=dist(qx[y*w+x],bg)
+                if(dr>0)anyReduced=true
+                if(dp>0)anyPaired=true
+                if(dr>=half){if(rTop<0)rTop=y;rBot=y;rRows[rn++]=y;counts.strong++}
+                if(dp>=half){if(pTop<0)pTop=y;pBot=y;pRows[pn++]=y;counts.strong++}
+            }
+            if(anyReduced!=anyPaired) {
+                if(fatal)check(false){"ink presence x=$x watermark=${m.watermarkNs}"}
+                counts.presenceDiff++
+            }
+            // Counted, not fatal: a strong pixel must have a strong neighbour in the other picture.
+            for(k in 0 until rn)if(!hasStrong(qx,w,h,x,rRows[k]))counts.unmatched++
+            for(k in 0 until pn)if(!hasStrong(px,w,h,x,pRows[k]))counts.unmatched++
+            if(rTop>=0 && pTop>=0) {
+                val dt=maxOf(kotlin.math.abs(rTop-pTop),kotlin.math.abs(rBot-pBot))
+                if(dt==1)counts.topDiff++
+                if(dt>1) {
+                    counts.over1++
+                    if(dt>counts.maxRows)counts.maxRows=dt
+                    Log.i(TAG,"ink rows x=$x watermark=${m.watermarkNs} mode=${m.viewport.mode} reduced=$rTop..$rBot paired=$pTop..$pBot")
+                }
+            } else if(rTop>=0 || pTop>=0) counts.weak++
+            counts.compared++
+        }
+    }
+
     /** Ink of REDUCED_AA against PAIRED_AA on a dense clipped ECG, sweep and scroll, in software. */
     private fun inkCheck(artifacts: SyntheticArtifacts?): String {
         val iw=1134; val ih=75
@@ -194,61 +258,15 @@ object RasterProbe {
         val s=ReplaySession(ReplayPlan(listOf(c)),MonotonicClock{clock.get()},17,faults,artifacts=artifacts)
         val a=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888)
         val b=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888)
-        val px=IntArray(iw*ih);val qx=IntArray(iw*ih)
         val reduced=WaveformPainter(40000,TraceStyle.REDUCED_AA)
         val paired=WaveformPainter(40000,TraceStyle.PAIRED_AA)
-        var compared=0;var weak=0;var diff1=0;var over1=0;var maxRows=0;var strong=0;var unmatched=0
-        fun dist(p:Int,bg:Int)=kotlin.math.abs(Color.red(p)-Color.red(bg))+
-            kotlin.math.abs(Color.green(p)-Color.green(bg))+kotlin.math.abs(Color.blue(p)-Color.blue(bg))
-        val half=dist(fg,bg)/2
+        val counts=InkCounts()
         // Clock in 100 ms steps as run() does; the watermark lags the frontier by 500 ms.
         fun drive(watermark: Long) {
-            val time=watermark+500_000_000
+            val time=watermark+500_000_000L
             while(clock.get()<time) {
-                val n=minOf(time,clock.get()+100_000_000)
+                val n=minOf(time,clock.get()+100_000_000L)
                 clock.set(n);waitUntil{s.status().frontierNs>=n}
-            }
-        }
-        val rRows=IntArray(ih);val pRows=IntArray(ih)
-        fun hasStrong(other:IntArray,w:Int,h:Int,x:Int,y:Int):Boolean {
-            for(dy in -1..1)for(dx in -1..1) {
-                val yy=y+dy;val xx=x+dx
-                if(xx>=0 && xx<w && yy>=0 && yy<h && dist(other[yy*w+xx],bg)>=half)return true
-            }
-            return false
-        }
-        fun compare(l: DrawLease) {
-            val m=l.meta(0)
-            a.eraseColor(bg);b.eraseColor(bg)
-            reduced.draw(Canvas(a),l,0,Paint(),fg,bg)
-            paired.draw(Canvas(b),l,0,Paint(),fg,bg)
-            a.getPixels(px,0,iw,0,0,iw,ih);b.getPixels(qx,0,iw,0,0,iw,ih)
-            for(x in 0 until iw) {
-                if(kotlin.math.abs(x+0.5f-(m.headX?:-100f))<=3f)continue
-                var anyReduced=false;var anyPaired=false
-                var rTop=-1;var rBot=-1;var pTop=-1;var pBot=-1
-                var rn=0;var pn=0
-                for(y in 0 until ih) {
-                    val dr=dist(px[y*iw+x],bg);val dp=dist(qx[y*iw+x],bg)
-                    if(dr>0)anyReduced=true
-                    if(dp>0)anyPaired=true
-                    if(dr>=half){if(rTop<0)rTop=y;rBot=y;rRows[rn++]=y;strong++}
-                    if(dp>=half){if(pTop<0)pTop=y;pBot=y;pRows[pn++]=y;strong++}
-                }
-                check(anyReduced==anyPaired){"ink presence x=$x watermark=${m.watermarkNs}"}
-                // Counted, not fatal: a strong pixel must have a strong neighbour in the other picture.
-                for(k in 0 until rn)if(!hasStrong(qx,iw,ih,x,rRows[k]))unmatched++
-                for(k in 0 until pn)if(!hasStrong(px,iw,ih,x,pRows[k]))unmatched++
-                if(rTop>=0 && pTop>=0) {
-                    val dt=maxOf(kotlin.math.abs(rTop-pTop),kotlin.math.abs(rBot-pBot))
-                    if(dt==1)diff1++
-                    if(dt>1) {
-                        over1++
-                        if(dt>maxRows)maxRows=dt
-                        Log.i(TAG,"ink rows x=$x watermark=${m.watermarkNs} mode=${m.viewport.mode} reduced=$rTop..$rBot paired=$pTop..$pBot")
-                    }
-                } else if(rTop>=0 || pTop>=0) weak++
-                compared++
             }
         }
         val token=s.attach(mapOf(c.id to Viewport(ViewMode.SWEEP,iw,ih,6*sec,-0.5,0.9,300_000_000L)))
@@ -264,16 +282,102 @@ object RasterProbe {
         try {
             check(s.submit(Control.START).await(3000)==Outcome.APPLIED)
             drive(5_800_000_000L)
-            frameAt(ViewMode.SWEEP,5_800_000_000L).use{compare(it)}
+            frameAt(ViewMode.SWEEP,5_800_000_000L).use{inkCompare(a,b,reduced,paired,it,0,iw,ih,counts,true)}
             drive(8_500_000_000L)
-            frameAt(ViewMode.SWEEP,8_500_000_000L).use{compare(it)}
+            frameAt(ViewMode.SWEEP,8_500_000_000L).use{inkCompare(a,b,reduced,paired,it,0,iw,ih,counts,true)}
             check(s.configure(token,mapOf(c.id to Viewport(ViewMode.SCROLL,iw,ih,6*sec,-0.5,0.9))))
             // Configure republishes a frame for the same watermark by itself; no drive needed.
-            frameAt(ViewMode.SCROLL,8_500_000_000L).use{compare(it)}
+            frameAt(ViewMode.SCROLL,8_500_000_000L).use{inkCompare(a,b,reduced,paired,it,0,iw,ih,counts,true)}
         } finally {
             a.recycle();b.recycle()
             check(s.requestShutdown().await(6000).outcome==CloseOutcome.CLOSED)
         }
-        return " ink=$compared weak=$weak topBottomDiff=$diff1 over1=$over1 maxRows=$maxRows strong=$strong unmatched=$unmatched"
+        return " ink=${counts.compared} weak=${counts.weak} topBottomDiff=${counts.topDiff} over1=${counts.over1} maxRows=${counts.maxRows} strong=${counts.strong} unmatched=${counts.unmatched}"
     }
+
+    /**
+     * Candidate A of docs/rendering-integrity.md: the real Lab plan in software,
+     * REDUCED_AA against REFERENCE, plain painters, no spans, no marks.
+     * Ink presence differences are counted, not fatal.
+     */
+    private fun labInk():String {
+        val iw=1134
+        fun labChannel(id:String,kind:SignalKind,unit:String,rate:Long)=
+            RegularChannel(id,kind,unit,RegularTimeline(SampleRate(rate),0,rate*120+1))
+        val plan=ReplayPlan(listOf(labChannel("ECG",SignalKind.ECG,"mV",360),
+            labChannel("Pleth",SignalKind.PLETH,"a.u.",125),
+            labChannel("Resp",SignalKind.IMPEDANCE_RESP,"a.u.",50)))
+        // MainActivity.filtersFor with mask 1: high-pass on every channel that allows it.
+        fun highPass():Map<String,List<FilterStage>> = plan.channels.associate { c ->
+            val p=FilterProfile.entries.first { it.id == c.id }
+            c.id to p.stages(1 and p.usableMask(50.0),50.0)
+        }
+        val cases=listOf(Triple("NORMAL",ReplayScenario.NORMAL,false),
+            Triple("MIXED",ReplayScenario.MIXED,false),
+            Triple("INTERFERENCE",ReplayScenario.INTERFERENCE,false),
+            Triple("INTERFERENCE-HP",ReplayScenario.INTERFERENCE,true))
+        var total=InkCounts()
+        for((name,scenario,hp) in cases)
+            for(ih in listOf(292,279))
+                for(mode in listOf(ViewMode.SWEEP,ViewMode.SCROLL)) {
+                    val clock=AtomicLong()
+                    val s=ReplaySession(plan,MonotonicClock{clock.get()},17,
+                        scenario.faults(plan),artifacts=scenario.artifacts)
+                    val a=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888)
+                    val b=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888)
+                    // One painter per channel: a painter keeps the lines of its last frame identity.
+                    val reduced=List(3){WaveformPainter(40000,TraceStyle.REDUCED_AA)}
+                    val reference=List(3){WaveformPainter(40000,TraceStyle.REFERENCE)}
+                    // Lab ranges as WaveformView; PLETH centres on zero with the high-pass.
+                    fun ranges(kind:SignalKind)=when(kind) {
+                        SignalKind.ECG -> -0.5 to 1.3
+                        SignalKind.PLETH -> if(hp)-0.6 to 0.6 else 0.0 to 1.2
+                        SignalKind.IMPEDANCE_RESP -> -1.0 to 1.0
+                    }
+                    val token=s.attach(plan.channels.associate { c ->
+                        val (lo,hi)=ranges(c.kind)
+                        c.id to Viewport(mode,iw,ih,6*sec,lo,hi,
+                            if(mode==ViewMode.SWEEP)300_000_000L else 0L)
+                    })
+                    // One counter set per channel, for one log line per channel.
+                    val counts=Array(3){InkCounts()}
+                    try {
+                        check(s.submit(Control.START).await(3000)==Outcome.APPLIED)
+                        if(hp)check(s.setDisplayFilters(highPass()).await(3000)==Outcome.APPLIED)
+                        fun drive(watermark: Long) {
+                            val time=watermark+500_000_000L
+                            while(clock.get()<time) {
+                                val n=minOf(time,clock.get()+100_000_000L)
+                                clock.set(n);waitUntil{s.status().frontierNs>=n}
+                            }
+                        }
+                        var wm=8_000_000_000L
+                        while(wm<=14_000_000_000L) {
+                            drive(wm)
+                            var lease:DrawLease?=null
+                            waitUntil{
+                                val l=s.acquire(token)?:return@waitUntil false
+                                if(l.meta(0).watermarkNs==wm && l.meta(0).viewport.mode==mode){lease=l;true}else{l.close();false}
+                            }
+                            lease!!.use{l->for(ch in 0 until 3)inkCompare(a,b,reduced[ch],reference[ch],l,ch,iw,ih,counts[ch],false)}
+                            wm+=500_000_000L
+                        }
+                    } finally {
+                        a.recycle();b.recycle()
+                        check(s.requestShutdown().await(6000).outcome==CloseOutcome.CLOSED)
+                    }
+                    for(ch in plan.channels.indices) {
+                        val k=counts[ch]
+                        Log.i(TAG,"lab $name mode=$mode h=$ih ch=${plan.channels[ch].id} compared=${k.compared} over1=${k.over1} maxRows=${k.maxRows} presenceDiff=${k.presenceDiff} unmatched=${k.unmatched}")
+                        total.over1+=k.over1;total.presenceDiff+=k.presenceDiff
+                        total.unmatched+=k.unmatched;total.compared+=k.compared
+                    }
+                }
+        val summary="LAB over1=${total.over1} presenceDiff=${total.presenceDiff} unmatched=${total.unmatched} compared=${total.compared}"
+        Log.i(TAG,summary)
+        return summary
+    }
+
+    /** Entry point of the hardware probe part "rasterlab". */
+    fun runLab():String = labInk()
 }

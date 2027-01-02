@@ -18,10 +18,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import dev.sweepwave.android.SpanStyle
 import dev.sweepwave.poc.api.*
 import dev.sweepwave.poc.geometry.CalibratedScale
 import dev.sweepwave.poc.signal.*
@@ -126,6 +128,14 @@ private fun Comparison(back: () -> Unit) {
         val filter = DisplayFilter(signal.rate, signal.stages(mask, mains.toDouble()))
         challengeRaw.map(filter::process)
     }
+    // Settling band source: same filter with markWarmup, same keys as 'filtered'; null without filters.
+    val settling = remember(challengeRaw, mask, signal) {
+        if (mask == 0) null
+        else {
+            val warmFilter = DisplayFilter(signal.rate, signal.stages(mask, mains.toDouble()), markWarmup = true)
+            challengeRaw.map { warmFilter.process(it).quality == SampleQuality.WARMUP }.toBooleanArray()
+        }
+    }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         TextButton(onClick = back) { Text("Back to lab") }
@@ -208,10 +218,10 @@ private fun Comparison(back: () -> Unit) {
             else "Continuous input / 0 missing samples", color = warning)
         if (mask != 0) {
             // Same DisplayFilter construction as the filtered trace above.
-            val settling = DisplayFilter(signal.rate, signal.stages(mask, mains.toDouble())).settlingSamples
-            Text("Settling after a start or gap: $settling samples (" +
-                String.format(java.util.Locale.US, "%.1f", settling.toDouble() / signal.rateHz) +
-                " s). This comparison shows these values without a mark.",
+            val settlingCount = DisplayFilter(signal.rate, signal.stages(mask, mains.toDouble())).settlingSamples
+            Text("Settling after a start or gap: $settlingCount samples (" +
+                String.format(java.util.Locale.US, "%.1f", settlingCount.toDouble() / signal.rateHz) +
+                " s). The blue band marks them in the filtered plot.",
                 color = warning, style = MaterialTheme.typography.bodySmall)
         }
         val peaks = remember(challengeRaw, filtered, signal) {
@@ -238,7 +248,7 @@ private fun Comparison(back: () -> Unit) {
         }
         Trace("Raw input", challengeRaw, Color(0xFF8ECDFF), peaks.mapNotNull { it?.input }, calibration)
         Trace(if (high || low || effectiveNotch) "Filtered output" else "Bypass", filtered, accent,
-            peaks.mapNotNull { it?.output }, calibration)
+            peaks.mapNotNull { it?.output }, calibration, settling)
         if (calibration != null) {
             Text("Physical scale unverified. Display reports x ${calibration.xDpiLabel} and y ${calibration.yDpiLabel}."
                 + " Reported values are not measurements; nothing on this screen confirms a physical length."
@@ -258,10 +268,22 @@ private fun Comparison(back: () -> Unit) {
     }
 }
 
+/** Solid 4 dp bar on the top (top=true) or bottom edge, at least 6 px wide, kept on the canvas. */
+private fun DrawScope.edgeBar(x0: Float, x1: Float, color: Color, top: Boolean) {
+    val barHeight = 4.dp.toPx()
+    val width = maxOf(x1 - x0, 6f)
+    val left = x0.coerceIn(0f, maxOf(0f, size.width - width))
+    drawRect(color, Offset(left, if (top) 0f else size.height - barHeight), Size(width, barHeight))
+}
+
 @Composable
 private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
-                  markers: List<GeneratedSample>, calibration: Calibration? = null) {
+                  markers: List<GeneratedSample>, calibration: Calibration? = null,
+                  settling: BooleanArray? = null) {
     Text(label, color = ink)
+    // Drawn samples beyond the plot limits; exactly on a limit does not count.
+    val clipCount = samples.count { it.quality == SampleQuality.VALID && it.value.isFinite() &&
+        (it.value > 1.5 || it.value < -1.0) }
     if (calibration == null) {
         Canvas(Modifier.fillMaxWidth().height(132.dp).background(Color(0xFF07121B))) {
             val grid = Color(0xFF263747)
@@ -276,8 +298,39 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
             val path = Path()
             var connected = false
             val dx = size.width / samples.lastIndex
+            // Settling band under the trace, one rect per run of WARMUP slots.
+            settling?.let { band ->
+                val warm = Color(SpanStyle.color(SampleQuality.WARMUP))
+                var i = 0
+                while (i < band.size) {
+                    if (!band[i]) { i++; continue }
+                    var j = i
+                    while (j + 1 < band.size && band[j + 1]) j++
+                    val x0 = i*dx
+                    drawRect(warm.copy(alpha = 0.30f), Offset(x0, 0f),
+                        Size(minOf((j + 1)*dx, size.width) - x0, size.height))
+                    edgeBar(x0, (j + 1)*dx, warm, top = true)
+                    i = j + 1
+                }
+            }
+            val clipInk = Color(SpanStyle.CLIP)
+            var clipEdge = 0   // 0 none, 1 above, -1 below
+            var clipX0 = 0f
             for ((i, sample) in samples.withIndex()) {
                 val x = i*dx
+                val edge = if (sample.quality == SampleQuality.VALID && sample.value.isFinite())
+                    when {
+                        sample.value > 1.5 -> 1
+                        sample.value < -1.0 -> -1
+                        else -> 0
+                    }
+                else 0
+                if (edge != clipEdge) {
+                    // Close the previous run at the last sample x plus one slot.
+                    if (clipEdge != 0) edgeBar(clipX0, i*dx, clipInk, clipEdge > 0)
+                    clipEdge = edge
+                    clipX0 = x
+                }
                 if (sample.quality != SampleQuality.VALID || !sample.value.isFinite()) {
                     drawRect(Color(0xFF493B2A), Offset(x, 0f), Size(dx, size.height))
                     connected = false
@@ -287,12 +340,15 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
                 if (connected) path.lineTo(x, y) else path.moveTo(x, y)
                 connected = true
             }
+            if (clipEdge != 0) edgeBar(clipX0, size.width, clipInk, clipEdge > 0)
             drawPath(path, ink, style = Stroke(1.2.dp.toPx()))
             for (peak in markers) {
                 val point = Offset(peak.sequence.toFloat()*dx, size.height*(1.5f - peak.value.toFloat())/2.5f)
                 drawCircle(Color.White, 3.dp.toPx(), point)
             }
         }
+        if (clipCount > 0) Text("White bar: trace beyond the axis, cut at the edge.",
+            color = warning, style = MaterialTheme.typography.bodySmall)
         return
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -334,12 +390,46 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
                 // Same mapping functions as the reference box; nothing is rescaled.
                 val secondsPerSample = recordingSeconds / samples.lastIndex
                 val gapWidth = (secondsPerSample * scale.pixelsPerSecond).toFloat()
+                // Settling band under the trace, one rect per run of WARMUP slots.
+                settling?.let { band ->
+                    val warm = Color(SpanStyle.color(SampleQuality.WARMUP))
+                    var i = 0
+                    while (i < band.size && i < samples.size) {
+                        if (!band[i]) { i++; continue }
+                        var j = i
+                        while (j + 1 < band.size && band[j + 1] && j + 1 < samples.size) j++
+                        val x0 = scale.xForTime((samples[i].timeNs - t0) / 1_000_000_000.0).toFloat()
+                        val x1 = scale.xForTime((samples[j].timeNs - t0) / 1_000_000_000.0).toFloat() + gapWidth
+                        drawRect(warm.copy(alpha = 0.30f), Offset(x0, 0f),
+                            Size(minOf(x1, size.width) - x0, size.height))
+                        edgeBar(x0, x1, warm, top = true)
+                        i = j + 1
+                    }
+                }
                 val path = Path()
                 var connected = false
+                val clipInk = Color(SpanStyle.CLIP)
+                var clipEdge = 0   // 0 none, 1 above, -1 below
+                var clipX0 = 0f
+                var clipX1 = 0f
                 for (sample in samples) {
                     val x = scale.xForTime((sample.timeNs - t0) / 1_000_000_000.0).toFloat()
                     // Clipping keeps the stroke to the edge: run one sample past it, no more.
                     if (x > size.width + gapWidth) break
+                    val edge = if (sample.quality == SampleQuality.VALID && sample.value.isFinite())
+                        when {
+                            sample.value > visibleLimit -> 1
+                            sample.value < -visibleLimit -> -1
+                            else -> 0
+                        }
+                    else 0
+                    if (edge != clipEdge) {
+                        // Close the previous run at the last sample x plus one slot.
+                        if (clipEdge != 0) edgeBar(clipX0, clipX1 + gapWidth, clipInk, clipEdge > 0)
+                        clipEdge = edge
+                        clipX0 = x
+                    }
+                    if (edge != 0) clipX1 = x
                     if (sample.quality != SampleQuality.VALID || !sample.value.isFinite()) {
                         drawRect(Color(0xFF493B2A), Offset(x, 0f), Size(gapWidth, size.height))
                         connected = false
@@ -349,6 +439,7 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
                     if (connected) path.lineTo(x, y) else path.moveTo(x, y)
                     connected = true
                 }
+                if (clipEdge != 0) edgeBar(clipX0, clipX1 + gapWidth, clipInk, clipEdge > 0)
                 drawPath(path, ink, style = Stroke(1.2.dp.toPx()))
                 for (peak in markers) {
                     drawCircle(Color.White, 3.dp.toPx(),
@@ -365,7 +456,8 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
                 + "+${"%.2f".format(java.util.Locale.US, visibleLimit)} mV, 0 mV centred.",
                 color = Color(0xFFC5D0DA), style = MaterialTheme.typography.bodySmall)
             if (clipped) {
-                Text("Voltage clipped: some samples within the visible time exceed the visible band and are hidden at the plot edge. The trace is not rescaled.",
+                Text("Voltage clipped: some samples within the visible time exceed the visible band and are hidden at the plot edge. The trace is not rescaled. " +
+                    "White bar: trace beyond the axis, cut at the edge.",
                     color = warning, style = MaterialTheme.typography.bodySmall)
                 Text("${visibility.outOfBand} of ${visibility.inBand + visibility.outOfBand} valid samples in the visible time are outside the band.",
                     color = warning, style = MaterialTheme.typography.bodySmall)

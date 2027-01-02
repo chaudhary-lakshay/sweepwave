@@ -346,17 +346,25 @@ class StressActivity : ComponentActivity() {
                                 Text("View",color=mint)
                                 Choice(listOf("Sweep","Scroll"),if(scroll) 1 else 0){scroll=it==1}
                                 Text("Duration",color=mint)
-                                Choice(listOf("15 s","30 s","60 s"),listOf(15,30,60).indexOf(seconds)){seconds=listOf(15,30,60)[it]}
+                                // Benchmark only: the 15 min soak duration (900 s).
+                                val durations=if(BuildConfig.BUILD_TYPE=="benchmark") listOf(15,30,60,900) else listOf(15,30,60)
+                                val durationLabels=if(BuildConfig.BUILD_TYPE=="benchmark")
+                                    listOf("15 s","30 s","60 s","15 min") else listOf("15 s","30 s","60 s")
+                                Choice(durationLabels,durations.indexOf(seconds)){seconds=durations[it]}
                                 Text("Display filter",color=mint)
                                 Choice(listOf("Filter off","Filter on"),if(filterOn) 1 else 0){filterOn=it==1}
                                 Text("Signal",color=mint)
                                 Choice(listOf("No faults","All states","Drift + mains"),signal){signal=it}
                                 Text("Keep the app open and hold the device in one orientation. Leaving the screen interrupts the test.",color=muted)
+                                // 900 s with "All states": ReplayScenario.MIXED.faults passes
+                                // EventOracle.MAX_FAULTS (4096) for every workload.
+                                val needsNoFaults=seconds==900 && signal==1
                                 Button(onClick={
                                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                                     // PSS before the session is made.
                                     running=Trial(workload,seconds,stroke,filterOn,signal,scroll,Debug.getPss())
-                                },modifier=Modifier.fillMaxWidth()) { Text("Start test") }
+                                },enabled=!needsNoFaults,modifier=Modifier.fillMaxWidth()) { Text("Start test") }
+                                if(needsNoFaults) Text("15 min needs a signal without faults.",color=muted)
                                 if(prefs.contains("last")) TextButton(onClick={result=prefs.getString("last",null)}) { Text("Last result") }
                             }
                             Text("Synthetic data only. This test does not establish medical accuracy.",color=amber)
