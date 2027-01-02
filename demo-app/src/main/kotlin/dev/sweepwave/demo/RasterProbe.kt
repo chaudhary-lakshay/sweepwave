@@ -173,11 +173,106 @@ object RasterProbe {
             }
             check(tiled.tilesRefreshed > 0 && tiled.tilesReused > 0) { "tile reuse not exercised" }
             Log.i(TAG,"opaque comparisons=7 refreshed=" + tiled.tilesRefreshed + " reused=" + tiled.tilesReused)
-            return "PASS frames=$frames cursor=$cursor erasedColumns=$erased gapChecks=$gapChecks wrapChecks=$wrapChecks gridChecks=$gridChecks gridPixels=$gridPixels opaque=7 reused=" + tiled.tilesReused
+            val ink=inkCheck()
+            return "PASS frames=$frames cursor=$cursor erasedColumns=$erased gapChecks=$gapChecks wrapChecks=$wrapChecks gridChecks=$gridChecks gridPixels=$gridPixels opaque=7 reused=" + tiled.tilesReused + ink
         } finally {
             gridProbe.clear();a.recycle();b.recycle()
             try{check(s.requestShutdown().await(6000).outcome==CloseOutcome.CLOSED)}
             finally{if(baseline!=null)check(baseline.requestShutdown().await(6000).outcome==CloseOutcome.CLOSED)}
         }
+    }
+
+    /** Ink of REDUCED_AA against PAIRED_AA on a dense clipped ECG, sweep and scroll, in software. */
+    private fun inkCheck(): String {
+        val iw=1134; val ih=75
+        val clock=AtomicLong()
+        val c=RegularChannel("ink",SignalKind.ECG,"mV",RegularTimeline(SampleRate(1000),0,9001))
+        // 100 ms chunks at 1,000 Hz: DROP at ordinals 50..52 (~5.0-5.3 s), INVALID at 80 (~8.0 s).
+        val faults=listOf(Fault("ink",50L,FaultKind.DROP),Fault("ink",51L,FaultKind.DROP),
+            Fault("ink",52L,FaultKind.DROP),Fault("ink",80L,FaultKind.INVALID,sampleCount=100))
+        val s=ReplaySession(ReplayPlan(listOf(c)),MonotonicClock{clock.get()},17,faults)
+        val a=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888)
+        val b=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888)
+        val px=IntArray(iw*ih);val qx=IntArray(iw*ih)
+        val reduced=WaveformPainter(40000,TraceStyle.REDUCED_AA)
+        val paired=WaveformPainter(40000,TraceStyle.PAIRED_AA)
+        var compared=0;var weak=0;var diff1=0;var over1=0;var maxRows=0;var strong=0;var unmatched=0
+        fun dist(p:Int,bg:Int)=kotlin.math.abs(Color.red(p)-Color.red(bg))+
+            kotlin.math.abs(Color.green(p)-Color.green(bg))+kotlin.math.abs(Color.blue(p)-Color.blue(bg))
+        val half=dist(fg,bg)/2
+        // Clock in 100 ms steps as run() does; the watermark lags the frontier by 500 ms.
+        fun drive(watermark: Long) {
+            val time=watermark+500_000_000
+            while(clock.get()<time) {
+                val n=minOf(time,clock.get()+100_000_000)
+                clock.set(n);waitUntil{s.status().frontierNs>=n}
+            }
+        }
+        val rRows=IntArray(ih);val pRows=IntArray(ih)
+        fun hasStrong(other:IntArray,w:Int,h:Int,x:Int,y:Int):Boolean {
+            for(dy in -1..1)for(dx in -1..1) {
+                val yy=y+dy;val xx=x+dx
+                if(xx>=0 && xx<w && yy>=0 && yy<h && dist(other[yy*w+xx],bg)>=half)return true
+            }
+            return false
+        }
+        fun compare(l: DrawLease) {
+            val m=l.meta(0)
+            a.eraseColor(bg);b.eraseColor(bg)
+            reduced.draw(Canvas(a),l,0,Paint(),fg,bg)
+            paired.draw(Canvas(b),l,0,Paint(),fg,bg)
+            a.getPixels(px,0,iw,0,0,iw,ih);b.getPixels(qx,0,iw,0,0,iw,ih)
+            for(x in 0 until iw) {
+                if(kotlin.math.abs(x+0.5f-(m.headX?:-100f))<=3f)continue
+                var anyReduced=false;var anyPaired=false
+                var rTop=-1;var rBot=-1;var pTop=-1;var pBot=-1
+                var rn=0;var pn=0
+                for(y in 0 until ih) {
+                    val dr=dist(px[y*iw+x],bg);val dp=dist(qx[y*iw+x],bg)
+                    if(dr>0)anyReduced=true
+                    if(dp>0)anyPaired=true
+                    if(dr>=half){if(rTop<0)rTop=y;rBot=y;rRows[rn++]=y;strong++}
+                    if(dp>=half){if(pTop<0)pTop=y;pBot=y;pRows[pn++]=y;strong++}
+                }
+                check(anyReduced==anyPaired){"ink presence x=$x watermark=${m.watermarkNs}"}
+                // Counted, not fatal: a strong pixel must have a strong neighbour in the other picture.
+                for(k in 0 until rn)if(!hasStrong(qx,iw,ih,x,rRows[k]))unmatched++
+                for(k in 0 until pn)if(!hasStrong(px,iw,ih,x,pRows[k]))unmatched++
+                if(rTop>=0 && pTop>=0) {
+                    val dt=maxOf(kotlin.math.abs(rTop-pTop),kotlin.math.abs(rBot-pBot))
+                    if(dt==1)diff1++
+                    if(dt>1) {
+                        over1++
+                        if(dt>maxRows)maxRows=dt
+                        Log.i(TAG,"ink rows x=$x watermark=${m.watermarkNs} mode=${m.viewport.mode} reduced=$rTop..$rBot paired=$pTop..$pBot")
+                    }
+                } else if(rTop>=0 || pTop>=0) weak++
+                compared++
+            }
+        }
+        val token=s.attach(mapOf(c.id to Viewport(ViewMode.SWEEP,iw,ih,6*sec,-0.5,0.9,300_000_000L)))
+        // Acquire the frame whose viewport mode and watermark both match; close others.
+        fun frameAt(mode: ViewMode, watermark: Long): DrawLease {
+            var lease: DrawLease?=null
+            waitUntil{
+                val l=s.acquire(token)?:return@waitUntil false
+                if(l.meta(0).watermarkNs==watermark && l.meta(0).viewport.mode==mode){lease=l;true}else{l.close();false}
+            }
+            return lease!!
+        }
+        try {
+            check(s.submit(Control.START).await(3000)==Outcome.APPLIED)
+            drive(5_800_000_000L)
+            frameAt(ViewMode.SWEEP,5_800_000_000L).use{compare(it)}
+            drive(8_500_000_000L)
+            frameAt(ViewMode.SWEEP,8_500_000_000L).use{compare(it)}
+            check(s.configure(token,mapOf(c.id to Viewport(ViewMode.SCROLL,iw,ih,6*sec,-0.5,0.9))))
+            // Configure republishes a frame for the same watermark by itself; no drive needed.
+            frameAt(ViewMode.SCROLL,8_500_000_000L).use{compare(it)}
+        } finally {
+            a.recycle();b.recycle()
+            check(s.requestShutdown().await(6000).outcome==CloseOutcome.CLOSED)
+        }
+        return " ink=$compared weak=$weak topBottomDiff=$diff1 over1=$over1 maxRows=$maxRows strong=$strong unmatched=$unmatched"
     }
 }

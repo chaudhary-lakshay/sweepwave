@@ -44,6 +44,9 @@ private val amber = Color(0xFFFFCE7A)
 private val MIXED_RATES = longArrayOf(50, 100, 125, 200, 250, 300, 360, 400, 500, 500, 750, 1000)
 private val MIXED_KINDS = listOf(SignalKind.ECG, SignalKind.PLETH, SignalKind.IMPEDANCE_RESP)
 
+// Stroke choice words: Hairline, Smooth (reduced), Smooth with every sample.
+private val STROKES = listOf("Hairline", "Smooth", "Smooth, every sample")
+
 private fun ms(v: Long) = "%.1f ms".format(Locale.US, v / 1e6)
 
 /** p50/p95/max as "p50 A   p95 B   max C ms", same index rule as the old delay p95. */
@@ -80,7 +83,7 @@ private fun renderCpuMs(): Long? = try {
 } catch(e: Exception) { null }
 
 private class Trial(
-    val workload: Int, val seconds: Int, val smooth: Boolean,
+    val workload: Int, val seconds: Int, val stroke: Int,
     val filterOn: Boolean, val signal: Int, val scroll: Boolean, val pssBeforeKb: Long
 ) {
     val allStates=signal==1
@@ -111,7 +114,11 @@ private class Trial(
                 add(FilterStage(Response.LOW_PASS,profile.lowPassHz))
         }
     }
-    val style = if(smooth) TraceStyle.PAIRED_AA else TraceStyle.LOSSLESS_HAIRLINE
+    val style = when(stroke) {
+        1 -> TraceStyle.REDUCED_AA
+        2 -> TraceStyle.PAIRED_AA
+        else -> TraceStyle.LOSSLESS_HAIRLINE
+    }
     val session = ReplaySession(plan,MonotonicClock { SystemClock.elapsedRealtimeNanos() },17,faults,
         artifacts=if(signal==2) ReplayScenario.INTERFERENCE.artifacts else null)
     val started = SystemClock.elapsedRealtime()
@@ -119,7 +126,7 @@ private class Trial(
         1 -> "12 ECG × 1,000 Hz"
         2 -> "12 channels, 50 to 1,000 Hz"
         else -> "ECG 360 • Pleth 125 • Resp 50 Hz"
-    }) + " / $seconds s / " + (if(smooth) "Smooth" else "Hairline") + (if(scroll) " / scroll" else "")) +
+    }) + " / $seconds s / " + STROKES[stroke] + (if(scroll) " / scroll" else "")) +
         (if(filterOn) " / filter on" else "") + (if(allStates) " / all states" else "") +
         (if(signal==2) " / drift + mains" else "")
     // Count unique 100 ms replay positions, including the sample at time zero.
@@ -252,7 +259,7 @@ class StressActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme=darkColorScheme(primary=mint,background=Color(0xFF101924))) {
                 var workload by remember { mutableStateOf(0) }
-                var smooth by remember { mutableStateOf(false) }
+                var stroke by remember { mutableStateOf(0) }
                 var seconds by remember { mutableIntStateOf(15) }
                 var filterOn by remember { mutableStateOf(false) }
                 var signal by remember { mutableIntStateOf(0) }
@@ -333,7 +340,8 @@ class StressActivity : ComponentActivity() {
                                     else -> "ECG 360 Hz, pleth 125 Hz and respiration 50 Hz."
                                 },color=muted)
                                 Text("Stroke",color=mint)
-                                Choice(listOf("Hairline","Smooth"),if(smooth) 1 else 0){smooth=it==1}
+                                Choice(STROKES,stroke){stroke=it}
+                                if(stroke==1)Text("Draws fewer line pieces. The line stays within a quarter of a pixel of every sample; the samples themselves are not changed.",color=muted)
                                 Text("View",color=mint)
                                 Choice(listOf("Sweep","Scroll"),if(scroll) 1 else 0){scroll=it==1}
                                 Text("Duration",color=mint)
@@ -346,7 +354,7 @@ class StressActivity : ComponentActivity() {
                                 Button(onClick={
                                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                                     // PSS before the session is made.
-                                    running=Trial(workload,seconds,smooth,filterOn,signal,scroll,Debug.getPss())
+                                    running=Trial(workload,seconds,stroke,filterOn,signal,scroll,Debug.getPss())
                                 },modifier=Modifier.fillMaxWidth()) { Text("Start test") }
                                 if(prefs.contains("last")) TextButton(onClick={result=prefs.getString("last",null)}) { Text("Last result") }
                             }

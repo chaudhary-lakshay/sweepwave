@@ -238,10 +238,11 @@ internal class WaveformScene(
 }
 
 /** Exact erase mask is painted after stroke rasterization, before distinct overlays. */
-enum class TraceStyle(val aa:Boolean,val stroke:Float,val tiled:Boolean=false,val envelope:Boolean=false,val fastMask:Boolean=false,val pairedCopy:Boolean=false) {
+enum class TraceStyle(val aa:Boolean,val stroke:Float,val tiled:Boolean=false,val envelope:Boolean=false,val fastMask:Boolean=false,val pairedCopy:Boolean=false,val reduced:Boolean=false) {
     REFERENCE(true,1.8f), NO_AA(false,1.8f), HAIRLINE(true,0f), HAIRLINE_NO_AA(false,0f), TILED_REFERENCE(true,1.8f,true), TILED_HAIRLINE(false,0f,true), ENVELOPE_HAIRLINE(false,0f,false,true), RANGE_HAIRLINE(false,0f,fastMask=true), LOSSLESS_HAIRLINE(false,0f,fastMask=true,pairedCopy=true),
     PAIRED_AA(true,1.8f,fastMask=true,pairedCopy=true),
-    OPAQUE_TILES(true,1.8f,tiled=true,fastMask=true,pairedCopy=true)
+    OPAQUE_TILES(true,1.8f,tiled=true,fastMask=true,pairedCopy=true),
+    REDUCED_AA(true,1.8f,fastMask=true,pairedCopy=true,reduced=true)
 }
 data class PainterProfile(val copies:Long,val copyNs:Long,val reduceNs:Long,val maskNs:Long,val traceNs:Long,val overlayNs:Long)
 class WaveformPainter(vertexCapacity:Int,private val traceStyle:TraceStyle=TraceStyle.REFERENCE,private val profileEnabled:Boolean=false) {
@@ -271,12 +272,18 @@ class WaveformPainter(vertexCapacity:Int,private val traceStyle:TraceStyle=Trace
             val t0=stamp()
             val counts=if(traceStyle.pairedCopy)lease.copyPrimitivesPaired(channel,lines,points) else lease.copyPrimitives(channel,lines,points)
             val t1=stamp()
-            lineCount=if(traceStyle.envelope)dev.sweepwave.poc.geometry.PixelEnvelope.reduceInPlace(lines,counts.first,m.viewport.width) else counts.first
+            lineCount=when {
+                traceStyle.envelope -> dev.sweepwave.poc.geometry.PixelEnvelope.reduceInPlace(lines,counts.first,m.viewport.width)
+                traceStyle.reduced -> dev.sweepwave.poc.geometry.LineReducer.reduceInPlace(lines,counts.first)
+                else -> counts.first
+            }
             pointCount=counts.second
             val t2=stamp()
             if(profileEnabled){copies++;copyNs+=t1-t0;reduceNs+=t2-t1}
             if(traceStyle.envelope && m.identity.commit%5_000_000_000L==0L)
                 android.util.Log.i("SweepEnvelope","channel=${m.channelId} commit=${m.identity.commit} width=${m.viewport.width} original=${counts.first/4} reduced=${lineCount/4}")
+            if(profileEnabled && traceStyle.reduced && m.identity.commit%5_000_000_000L==0L)
+                android.util.Log.i("SweepReduce","channel=${m.channelId} commit=${m.identity.commit} width=${m.viewport.width} original=${counts.first/4} reduced=${lineCount/4}")
             val maskStart=stamp()
             eraseCount=0
             if(traceStyle.fastMask)eraseCount=m.viewport.erasedRanges(m.watermarkNs,erase)
