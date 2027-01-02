@@ -169,6 +169,96 @@ class TestReject(unittest.TestCase):
         self.assertEqual(reject(y, samples, "N1"), samples)
         self.assertEqual(reject(y, samples, "N2"), [1500, 2500])
 
+    def _flank_y(self, flank, event_value):
+        """Events at 1000 and 4000 of 1.0, an event at 2500 of
+        event_value, and the flank bands of 2500 (2375..2440 and
+        2560..2625) at flank; the rest is zero."""
+        y = np.zeros(WINDOW)
+        y[2375:2441] = flank
+        y[2560:2626] = flank
+        y[1000] = 1.0
+        y[2500] = event_value
+        y[4000] = 1.0
+        return y
+
+    def test_small_event_quiet_flank_n7_n8_n9_keep_n1_drops(self):
+        # Strengths 1.0, 0.2, 1.0: the median is 1.0, so the event at 2500
+        # is 0.2 x median. N1 (0.3 x median) drops it. Its flank bands are
+        # zeros, RMS 0, so the flank test keeps it for N7, N8 and N9.
+        y = self._y([(1000, 1.0), (2500, 0.2), (4000, 1.0)])
+        self.assertEqual(reject(y, [1000, 2500, 4000], "N1"), [1000, 4000])
+        for rule in ("N7", "N8", "N9"):
+            with self.subTest(rule=rule):
+                self.assertEqual(reject(y, [1000, 2500, 4000], rule),
+                                 [1000, 2500, 4000])
+
+    def test_small_event_loud_flank_dropped_by_all_six(self):
+        # The same 0.2 x median event, flank bands at 0.1: RMS 0.1 and
+        # 0.2 < 4 x 0.1 = 0.4, so the flank test fails for k = 4, 5, 6;
+        # the strength 0.2 < 0.3 x 1.0 fails too. All six drop it; the two
+        # 1.0 events keep (their flanks are zeros).
+        y = self._flank_y(0.1, 0.2)
+        for rule in ("N7", "N8", "N9", "N10", "N11", "N12"):
+            with self.subTest(rule=rule):
+                self.assertEqual(reject(y, [1000, 2500, 4000], rule),
+                                 [1000, 4000])
+
+    def test_large_event_loud_flank_kept_by_all_six(self):
+        # Event of 1.0 x median with flank bands at 0.1: 1.0 >= 6 x 0.1 =
+        # 0.6, so the flank test passes for every k in 4..6 and the
+        # strength passes for a = 0.3 and a = 0.4. All six keep it.
+        y = self._flank_y(0.1, 1.0)
+        for rule in ("N7", "N8", "N9", "N10", "N11", "N12"):
+            with self.subTest(rule=rule):
+                self.assertEqual(reject(y, [1000, 2500, 4000], rule),
+                                 [1000, 2500, 4000])
+
+    def test_n7_keeps_035_x_median_n10_drops(self):
+        # Strengths 1.0, 1.0, 0.35, flank bands at 0.1. N7 keeps on
+        # strength: 0.35 >= 0.3 x 1.0. N10 fails strength (0.35 < 0.4) and
+        # the flank (0.35 < 4 x 0.1 = 0.4): it drops.
+        y = self._flank_y(0.1, 0.35)
+        self.assertEqual(reject(y, [1000, 2500, 4000], "N7"),
+                         [1000, 2500, 4000])
+        self.assertEqual(reject(y, [1000, 2500, 4000], "N10"),
+                         [1000, 4000])
+
+    def test_strength_exactly_a_times_median_kept(self):
+        # Strengths 1.0, 1.0, 0.4, flank bands at 0.2: 0.4 >= 0.3 x 1.0 and
+        # 0.4 >= 0.4 x 1.0 exactly, so the strength branch keeps for every
+        # rule although the flank fails (0.4 < 4 x 0.2 = 0.8).
+        y = self._flank_y(0.2, 0.4)
+        for rule in ("N7", "N8", "N9", "N10", "N11", "N12"):
+            with self.subTest(rule=rule):
+                self.assertEqual(reject(y, [1000, 2500, 4000], rule),
+                                 [1000, 2500, 4000])
+
+    def test_flank_4_5_kept_by_n7_dropped_by_n8(self):
+        # Strengths 1.0, 1.0, 0.1, flank bands at 0.0222222... = 0.1 / 4.5:
+        # the event is 4.5 x flank but only 0.1 x median. N7 keeps on the
+        # flank (0.1 >= 4 x 0.0222222 = 0.0888889); N8 drops (0.1 < 5 x
+        # 0.0222222 = 0.1111111) and the strength 0.1 < 0.3 x 1.0 fails.
+        y = self._flank_y(0.1 / 4.5, 0.1)
+        self.assertEqual(reject(y, [1000, 2500, 4000], "N7"),
+                         [1000, 2500, 4000])
+        self.assertEqual(reject(y, [1000, 2500, 4000], "N8"),
+                         [1000, 4000])
+
+    def test_fewer_than_30_flank_samples_keeps_weak_event_n7_to_n12(self):
+        # As test_fewer_than_30_flank_samples_keeps but the event at 2500
+        # is weak: 0.1 x median, so both branches fail and only the
+        # "fewer than 30 flank samples" exception keeps it, for all six.
+        y = np.zeros(WINDOW)
+        y[2375:2441] = 5.0
+        y[2560:2626] = 5.0
+        y[2500] = 0.1
+        others = [2380, 2400, 2420, 2440, 2580, 2600, 2620]
+        for t in others:
+            y[t] = 1.0
+        for rule in ("N7", "N8", "N9", "N10", "N11", "N12"):
+            with self.subTest(rule=rule):
+                self.assertIn(2500, reject(y, [2500] + others, rule))
+
     def test_burst_n0_and_n5(self):
         # 0.01 mV noise, five 1 mV narrow beats and 1.2 s (600 samples) of
         # 10 Hz sine with 0.5 mV between the beats at 1500 and 2600.
@@ -330,6 +420,96 @@ class TestMovePlateau(unittest.TestCase):
         self.assertEqual(out4, [2560])
 
 
+class TestMoveEnergy(unittest.TestCase):
+    """T5..T7 on hand-made y. The lobes are blocks of 1.0 over 11 samples
+    (c - 5 to c + 5), so y * y is the same block and u = _centred_mean of
+    it over 25 samples is overlap / 25 with max 11/25 = 0.44. The
+    threshold 0.2 x 0.44 = 0.088 keeps overlap >= 3 (3/25 = 0.12) and
+    drops overlap 2 (2/25 = 0.08); both margins are far above any
+    rounding. Every lobe then spans c - 15 to c + 15 in u, and M is the
+    middle of first and last sample in the range."""
+
+    def _blocks(self, centres):
+        y = np.zeros(WINDOW)
+        for c in centres:
+            y[c - 5:c + 6] = 1.0
+        return y
+
+    def test_two_equal_lobes_40_apart_all_move_to_the_middle(self):
+        # Lobes at 2500 and 2540, event on the second (2540). Range
+        # 2465..2615; first = 2485, last = 2555, M = (2485 + 2555)//2 =
+        # 2520, which is 20 samples from s: T5 gives M, T6 (20 > 15) and
+        # T7 (20 > 10) move too.
+        y = self._blocks([2500, 2540])
+        x = np.zeros(WINDOW)
+        self.assertEqual(move(x, y, [2540], "T5"), [2520])
+        self.assertEqual(move(x, y, [2540], "T6"), [2520])
+        self.assertEqual(move(x, y, [2540], "T7"), [2520])
+
+    def test_lobes_24_apart_t5_t7_move_t6_stays(self):
+        # Lobes at 2500 and 2524, event on the second (2524). first =
+        # 2485, last = 2539, M = 2512, 12 samples from s: T5 and T7 move
+        # (12 > 10), T6 stays (12 <= 15).
+        y = self._blocks([2500, 2524])
+        x = np.zeros(WINDOW)
+        self.assertEqual(move(x, y, [2524], "T5"), [2512])
+        self.assertEqual(move(x, y, [2524], "T6"), [2524])
+        self.assertEqual(move(x, y, [2524], "T7"), [2512])
+
+    def test_event_already_in_the_middle_stays(self):
+        # A single lobe at 2500, event at 2500: first = 2485, last =
+        # 2515, M = 2500 = s. All three rules keep the event.
+        y = self._blocks([2500])
+        x = np.zeros(WINDOW)
+        for rule in ("T5", "T6", "T7"):
+            with self.subTest(rule=rule):
+                self.assertEqual(move(x, y, [2500], rule), [2500])
+
+    def test_two_events_100_apart_ranges_cut_at_the_middle(self):
+        # Events at 2450 and 2550. Ranges (T5..T7, +-75): earlier
+        # 2375..mid(2450, 2550) = 2375..2500, later mid + 1 = 2501..2625.
+        # Each lobe spans 2435..2465 and 2535..2565 in u, entirely inside
+        # its own range, so M is each lobe's centre: [2450, 2550],
+        # ascending, the middle sample 2500 belongs to the earlier event.
+        y = self._blocks([2450, 2550])
+        x = np.zeros(WINDOW)
+        out = move(x, y, [2450, 2550], "T5")
+        self.assertEqual(out, [2450, 2550])
+        self.assertEqual(len(out), 2)
+        self.assertLess(out[0], out[1])
+
+    def test_events_near_the_window_ends(self):
+        # Blocks 0..5 and 4994..4999, events at 3 and 4996. Ranges: 0..78
+        # and 4921..4999 (clipped at the window ends). The mean is over the
+        # samples that exist: at sample 0 these are 13, so the largest u is
+        # 6/13 = 0.4615 and thr = 0.0923. From sample 12 on it is
+        # overlap/25, and overlap >= 3 (0.12) keeps: first = 0, last = 15,
+        # M = 7. On the right: first = 4984, last = 4999, M = 9983 // 2 =
+        # 4991. Ascending, both inside the window.
+        y = np.zeros(WINDOW)
+        y[0:6] = 1.0
+        y[4994:5000] = 1.0
+        x = np.zeros(WINDOW)
+        out = move(x, y, [3, 4996], "T5")
+        self.assertEqual(out, [7, 4991])
+        self.assertEqual(len(out), 2)
+        self.assertLess(out[0], out[1])
+
+    def test_threshold_inclusive_at_the_last_sample(self):
+        # Block 2410..2561 at 1.0 (width 152, so the plateau u = 1.0
+        # exists), event at 2510, range 2435..2585. thr = 0.2 x 1.0 = 0.2
+        # exactly. On the right the overlap of the 25-sample window with
+        # the block falls to 5 at 2569, where u = 5/25 = 0.2 = thr and the
+        # threshold is inclusive, so last = 2569; at 2570 the overlap is 4
+        # and u = 0.16 < thr. The left crossing 2402 is below lo, so
+        # first = 2435 and M = (2435 + 2569)//2 = 2502; a strict threshold
+        # would give last = 2568 and M = 2501.
+        y = np.zeros(WINDOW)
+        y[2410:2562] = 1.0
+        out = move(np.zeros(WINDOW), y, [2510], "T5")
+        self.assertEqual(out, [2502])
+
+
 class TestMoveRanges(unittest.TestCase):
     def test_events_100_apart(self):
         # Events at 2450 and 2550. Ranges: earlier 2390..mid(2450, 2550)
@@ -369,15 +549,15 @@ class TestRefine(unittest.TestCase):
     def test_unknown_rule(self):
         x = pulse_window([(2500, 1.0, SIGMA_NARROW)])
         with self.assertRaises(VerificationError):
-            refine(x, "N7", "T0")
+            refine(x, "N13", "T0")
         with self.assertRaises(VerificationError):
-            refine(x, "N0", "T5")
+            refine(x, "N0", "T8")
         with self.assertRaises(VerificationError):
             refine(x, "n1", "T0")
         with self.assertRaises(VerificationError):
-            reject(np.zeros(WINDOW), [2500], "N9")
+            reject(np.zeros(WINDOW), [2500], "N13")
         with self.assertRaises(VerificationError):
-            move(np.zeros(WINDOW), np.zeros(WINDOW), [2500], "T9")
+            move(np.zeros(WINDOW), np.zeros(WINDOW), [2500], "T8")
 
     def test_wrong_length_nonfinite_from_detect(self):
         with self.assertRaises(VerificationError):

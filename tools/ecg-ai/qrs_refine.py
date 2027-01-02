@@ -14,6 +14,8 @@ flank samples keeps, ranges cut at mid(a, b) = (a + b) // 2 with the
 middle sample to the earlier event, local maximum v[i] >= v[i-1] and
 v[i] > v[i+1], first sample wins a tie).
 
+Rules N7..N12 and T5..T7 are the candidate rules of docs/ecg-external-validation.md, section "One refined candidate", added beside N0..N6 and T0..T4, whose results do not change.
+
 A refined event is an event time, not a verified R peak.
 
 numpy and the standard library only. qrs_detect.py stays byte for byte as
@@ -33,8 +35,9 @@ from openecg_desktop import VerificationError
 from qrs_detect import (CHOSEN, CONFIGS, WINDOW, _bandpass, _centred_mean,
                         _iter_windows, _read_prepared, detect)
 
-N_RULES = ("N0", "N1", "N2", "N3", "N4", "N5", "N6")
-T_RULES = ("T0", "T1", "T2", "T3", "T4")
+N_RULES = ("N0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9",
+           "N10", "N11", "N12")
+T_RULES = ("T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7")
 CHOSEN_N = 0
 CHOSEN_T = 0
 
@@ -42,6 +45,12 @@ FLANK_LO = 60   # samples from the event, inclusive
 FLANK_HI = 125  # samples from the event, inclusive
 FLANK_EXCLUDE = 50  # samples within this distance of any OTHER event
 FLANK_MIN = 30  # fewer flank samples left: the event is kept
+
+# N7..N12, one table of (a, k): an event is kept when its strength is
+# at least a x median strength OR at least k x flank (flank and its
+# "fewer than 30 samples" exception as in reject()).
+NF_TABLE = {"N7": (0.3, 4.0), "N8": (0.3, 5.0), "N9": (0.3, 6.0),
+            "N10": (0.4, 4.0), "N11": (0.4, 5.0), "N12": (0.4, 6.0)}
 
 
 def band(x: np.ndarray) -> np.ndarray:
@@ -80,7 +89,9 @@ def reject(y: np.ndarray, samples: list, n_rule: str) -> list:
     `samples` is the result of detect(). The strength of an event is |y|
     at its time; the median strength is over the events of the ORIGINAL
     list. N6 is N1 and N3; the "fewer than 30 flank samples" exception
-    applies to its flank part only.
+    applies to its flank part only. N7..N12 keep an event when its
+    strength is at least a x median OR the flank test with factor k
+    passes (NF_TABLE).
     """
     if n_rule not in N_RULES:
         raise VerificationError(f"unknown rejection rule {n_rule}")
@@ -98,27 +109,30 @@ def reject(y: np.ndarray, samples: list, n_rule: str) -> list:
             return st >= 0.4 * med
         return True
 
-    def flank_ok(s: int) -> bool:
+    def flank_ok(s: int, need: float) -> bool:
         others = [t for t in samples if t != s]
         rms = _flank_rms(y, s, others)
         if rms is None:
             return True  # fewer than 30 samples: the event is kept
-        need = {"N3": 3.0, "N4": 4.0, "N5": 5.0, "N6": 3.0}[n_rule]
         return abs(float(y[s])) >= need * rms
 
     kept = []
     for s, st in zip(samples, strengths):
-        if n_rule in ("N1", "N2"):
+        if n_rule in NF_TABLE:
+            a, k = NF_TABLE[n_rule]
+            if st >= a * med or flank_ok(s, k):
+                kept.append(s)
+        elif n_rule in ("N1", "N2"):
             if strength_ok(s, st):
                 kept.append(s)
         elif n_rule == "N6":
             # N1 strength condition and the N3 flank condition; the flank
             # exception (fewer than 30 samples keeps) applies only to the
             # flank part.
-            if st >= 0.3 * med and flank_ok(s):
+            if st >= 0.3 * med and flank_ok(s, 3.0):
                 kept.append(s)
         else:  # N3, N4, N5
-            if flank_ok(s):
+            if flank_ok(s, {"N3": 3.0, "N4": 4.0, "N5": 5.0}[n_rule]):
                 kept.append(s)
     return kept
 
@@ -156,7 +170,10 @@ def move(x: np.ndarray, y: np.ndarray, samples: list, t_rule: str) -> list:
     `samples` must be ascending (the output of reject). Range of event k:
     lo = max(0, s - 60, mid(previous, s) + 1), hi = min(4999, s + 60,
     mid(s, next)), both ends inclusive, mid(a, b) = (a + b) // 2, so the
-    middle sample belongs to the earlier event.
+    middle sample belongs to the earlier event. T5..T7 use the same range
+    with 75 instead of 60 and u = _centred_mean(y * y, 25): M is the
+    middle between the first and the last sample in the range with
+    u >= 0.2 x the largest u there.
     """
     if t_rule not in T_RULES:
         raise VerificationError(f"unknown time rule {t_rule}")
@@ -166,9 +183,29 @@ def move(x: np.ndarray, y: np.ndarray, samples: list, t_rule: str) -> list:
     if t_rule == "T0":
         return samples
     x5 = _centred_mean(x, 5)
+    u = _centred_mean(y * y, 25) if t_rule in ("T5", "T6", "T7") else None
     out: list[int] = []
     n = len(samples)
     for k, s in enumerate(samples):
+        if u is not None:  # T5, T6, T7
+            lo = max(0, s - 75)
+            hi = min(WINDOW - 1, s + 75)
+            if k > 0:
+                lo = max(lo, _mid(samples[k - 1], s) + 1)
+            if k + 1 < n:
+                hi = min(hi, _mid(s, samples[k + 1]))
+            seg = u[lo:hi + 1]
+            thr = 0.2 * float(np.max(seg))
+            above = np.flatnonzero(seg >= thr)  # inclusive threshold
+            M = (lo + int(above[0]) + lo + int(above[-1])) // 2
+            if t_rule == "T5":
+                new_s = M
+            elif t_rule == "T6":
+                new_s = M if abs(M - s) > 15 else s
+            else:  # T7
+                new_s = M if abs(M - s) > 10 else s
+            out.append(new_s)
+            continue
         lo = max(0, s - 60)
         hi = min(WINDOW - 1, s + 60)
         if k > 0:
