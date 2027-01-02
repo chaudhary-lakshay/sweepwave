@@ -4,9 +4,11 @@ import dev.sweepwave.poc.analysis.EcgAnalysis
 import dev.sweepwave.poc.api.ReplayPlan
 import dev.sweepwave.poc.engine.*
 import dev.sweepwave.poc.geometry.*
+import dev.sweepwave.poc.recording.SessionRecorder
 import dev.sweepwave.poc.signal.DisplayFilter
 import dev.sweepwave.poc.signal.FilterStage
 import dev.sweepwave.poc.source.Fault
+import dev.sweepwave.poc.source.SampleSource
 import dev.sweepwave.poc.source.SyntheticArtifacts
 import dev.sweepwave.poc.store.SnapshotBuffer
 import dev.sweepwave.poc.time.*
@@ -91,7 +93,9 @@ class ReplaySession(
     private val fastPlanner:Boolean=false,
     private val cursorPlanner:Boolean=false,
     private val analysis: EcgAnalysis? = null,
-    artifacts: SyntheticArtifacts? = null
+    artifacts: SyntheticArtifacts? = null,
+    source: SampleSource? = null,
+    private val recorder: SessionRecorder? = null
 ) {
     private class Command(val receipt: Receipt<Outcome>, val control: Control? = null,
                           val filters: Map<String, List<FilterStage>>? = null)
@@ -115,7 +119,7 @@ class ReplaySession(
         fun free() = !building && !latest && !drawing
     }
     private val gate = Object()
-    private val engine = SessionEngine(plan,clock,seed,faults,artifacts)
+    private val engine = SessionEngine(plan,clock,seed,faults,artifacts,source)
     private val slots = List(3) { Slot(plan) }
     private val inputs = plan.channels.associate { c ->
         c.id to SnapshotBuffer((c.timeline.rate.ceilSamples(30 * NS_PER_SECOND)+2).toInt())
@@ -159,6 +163,7 @@ class ReplaySession(
         require(shutdownTimeoutMs in 1..60_000)
         require(!(fastPlanner && cursorPlanner)){"Select only one experimental planner"}
         analysis?.bind(engine)
+        recorder?.bind(engine.plan)
         owner=Thread({ runOwner() },"sweepwave-owner").apply { isDaemon=true }
         owner.start()
     }
@@ -376,6 +381,7 @@ class ReplaySession(
                 val t1=stamp()
                 val before=publishedStatus
                 publishedStatus=engine.status()
+                recorder?.step(engine,publishedStatus)
                 if(profileEnabled){tickCount++;tickNs+=t1-t0;statusNs+=System.nanoTime()-t1}
                 if(publishedStatus.state==EngineState.ERROR) throw IllegalStateException(publishedStatus.error)
                 if(before.frontierNs!=publishedStatus.frontierNs) synchronized(gate) {
@@ -395,6 +401,7 @@ class ReplaySession(
             try { engine.stop();publishedStatus=engine.status() } catch(t:Throwable) {
                 synchronized(gate){if(fatal==null)fatal="Owner cleanup failed"}
             }
+            recorder?.close(fatal != null)
             analysis?.close()
             synchronized(gate) {
                 invalidateLatest()

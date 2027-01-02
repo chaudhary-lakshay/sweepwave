@@ -91,6 +91,13 @@ internal class TraceStore(private val channel: RegularChannel, capacity: Int,
         }
     }
     fun reset(at: Long = 0) { first = at; next = at; evicted = 0 }
+    /** Raw slot for recording; only legal from first until next. */
+    fun sampleAt(sequence: Long): GeneratedSample {
+        check(sequence in first until next)
+        val i = (sequence % values.size).toInt()
+        return GeneratedSample(sequence, channel.timeline.timeAt(sequence), values[i],
+            SampleQuality.entries[qualities[i].toInt()])
+    }
     fun visibleSnapshot(lower: Long, upper: Long, buffer: SnapshotBuffer): TraceSnapshot {
         val timeline = channel.timeline
         val from = maxOf(first, (timeline.expectedThrough(lower - 1) - 1).coerceAtLeast(0)).coerceAtMost(next)

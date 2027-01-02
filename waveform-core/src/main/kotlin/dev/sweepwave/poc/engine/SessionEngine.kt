@@ -38,7 +38,8 @@ data class EngineStatus(
  */
 class SessionEngine(
     val plan: ReplayPlan, private val clock: MonotonicClock, seed: Long,
-    faults: List<Fault> = emptyList(), artifacts: SyntheticArtifacts? = null
+    faults: List<Fault> = emptyList(), artifacts: SyntheticArtifacts? = null,
+    source: SampleSource? = null
 ) {
     companion object {
         const val DELAY_NS = 500_000_000L
@@ -67,8 +68,8 @@ class SessionEngine(
     }
 
     private val script = faults.toList().also { require(it.size <= EventOracle.MAX_FAULTS) }
-    private val generator = SyntheticSignal(seed, artifacts)
-    private var source = EventOracle(plan, script)
+    private val generator: SampleSource = source ?: SyntheticSignal(seed, artifacts)
+    private var events = EventOracle(plan, script)
     private var grid = CutoffGrid(plan.endCutoffNs, STEP_NS)
     private var channels = plan.channels.associate { it.id to Channel(it) }
     private var state = EngineState.IDLE
@@ -92,7 +93,7 @@ class SessionEngine(
     fun start() {
         check(state == EngineState.IDLE || state == EngineState.STOPPED)
         if (state == EngineState.STOPPED) {
-            source = EventOracle(plan, script)
+            events = EventOracle(plan, script)
             grid = CutoffGrid(plan.endCutoffNs, STEP_NS)
             channels.values.forEach { it.reset() }
         }
@@ -144,9 +145,23 @@ class SessionEngine(
         val cutoff = active ?: grid.ready(elapsed)?.also { active = it } ?: return false
         var remaining = maxSamples
         while (remaining > 0) {
-            val e = event ?: source.takeDue(cutoff)?.also { event = it; eventOffset = 0 } ?: break
+            val e = event ?: events.takeDue(cutoff)?.also { event = it; eventOffset = 0 } ?: break
             val c = channels.getValue(e.channel.id)
-            val raw = e.sampleAt(eventOffset, generator)
+            val asked = Math.addExact(e.firstSequence, eventOffset.toLong())
+            val raw = try { e.sampleAt(eventOffset, generator) } catch (t: Exception) {
+                fail("Source failed: $t")
+                return false
+            }
+            if (raw.sequence != asked || raw.timeNs != e.channel.timeline.timeAt(asked)) {
+                fail("Source returned another slot")
+                return false
+            }
+            if (raw.quality == SampleQuality.MISSING) {
+                // The source has no sample here: skip, not attempted (contract P2).
+                eventOffset++; remaining--
+                if (eventOffset == e.count) { event = null; eventOffset = 0 }
+                continue
+            }
             c.attempted++
             val sample = if (!raw.value.isFinite() || abs(raw.value) > 1e12)
                 raw.copy(quality = SampleQuality.INVALID) else raw
@@ -160,7 +175,7 @@ class SessionEngine(
             eventOffset++; remaining--
             if (eventOffset == e.count) { event = null; eventOffset = 0 }
         }
-        if (event != null || (source.peek()?.deliveryNs ?: Long.MAX_VALUE) <= cutoff) return true
+        if (event != null || (events.peek()?.deliveryNs ?: Long.MAX_VALUE) <= cutoff) return true
         // One owner turn: no partial snapshot or command interleaves with this commit.
         val nextWatermark = if (cutoff < DELAY_NS) -1L else minOf(plan.recordEndNs, cutoff - DELAY_NS)
         for (c in channels.values) {
@@ -224,6 +239,14 @@ class SessionEngine(
         }
     }
 
+    /** Raw slots from [from] until the committed head, one call per slot. */
+    internal fun rawFrom(channelId: String, from: Long, sink: (GeneratedSample) -> Unit) {
+        check(state != EngineState.STOPPED && state != EngineState.ERROR)
+        val trace = channels.getValue(channelId).trace
+        check(from >= trace.first) { "history lost" }
+        for (s in from until trace.next) sink(trace.sampleAt(s))
+    }
+
     internal fun visibleSnapshot(channelId: String, lower: Long, upper: Long, buffer: SnapshotBuffer): TraceSnapshot {
         check(state != EngineState.STOPPED && state != EngineState.ERROR)
         return channels.getValue(channelId).trace.visibleSnapshot(lower,upper,buffer)
@@ -265,6 +288,6 @@ class SessionEngine(
         return EngineStatus(state, epoch, grid.sealedNs, watermark, active,
             maxOf(0L, elapsed-grid.sealedNs), pauseReason,
             channels.values.map { ChannelStatus(it.meta.id,it.counts(),availability(it)) },
-            source.excludedEventCount, source.excludedSampleCount, error)
+            events.excludedEventCount, events.excludedSampleCount, error)
     }
 }

@@ -7,6 +7,15 @@ import kotlin.math.*
 /** Synthetic mathematical examples only; not a physiological or diagnostic model. */
 data class GeneratedSample(val sequence: Long, val timeNs: Long, val value: Double, val quality: SampleQuality)
 
+/**
+ * Raw sample source. Called on the session's own thread, one slot at a time.
+ * It must return the asked sequence with its exact timeline time; a MISSING
+ * quality result means there is no sample for that slot.
+ */
+fun interface SampleSource {
+    fun sample(channel: RegularChannel, sequence: Long): GeneratedSample
+}
+
 /** Optional slow drift and mains interference; synthetic only. */
 data class SyntheticArtifacts(
     val driftHz: Double,
@@ -20,8 +29,8 @@ data class SyntheticArtifacts(
     }
 }
 
-class SyntheticSignal(private val seed: Long, private val artifacts: SyntheticArtifacts? = null) {
-    fun sample(channel: RegularChannel, sequence: Long): GeneratedSample {
+class SyntheticSignal(private val seed: Long, private val artifacts: SyntheticArtifacts? = null) : SampleSource {
+    override fun sample(channel: RegularChannel, sequence: Long): GeneratedSample {
         require(sequence in 0 until channel.timeline.sampleCount)
         val t = channel.timeline.timeAt(sequence)
         // Use shared source time, not per-channel arrival or first sample time.

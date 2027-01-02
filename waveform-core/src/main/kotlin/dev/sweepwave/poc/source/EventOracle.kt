@@ -36,10 +36,14 @@ data class SourceEvent internal constructor(
     internal val mutationCount: Int = 1
 ) {
     val lastSequence: Long get() = firstSequence + count - 1
-    fun sampleAt(offset: Int, generator: SyntheticSignal): GeneratedSample {
+    fun sampleAt(offset: Int, source: SampleSource): GeneratedSample {
         require(offset in 0 until count)
-        val original = generator.sample(channel, firstSequence + offset)
+        val original = source.sample(channel, firstSequence + offset)
         if (offset < mutationOffset || offset >= mutationOffset + mutationCount) return original
+        // Faults never turn a MISSING original into another quality.
+        if (original.quality == SampleQuality.MISSING &&
+            (mutation == FaultKind.INVALID || mutation == FaultKind.SATURATED || mutation == FaultKind.WARMUP)
+        ) return original
         return when (mutation) {
             FaultKind.CONFLICT -> original.copy(value = original.value + 0.125)
             FaultKind.INVALID -> original.copy(quality = SampleQuality.INVALID)
