@@ -7,6 +7,7 @@ import android.view.SurfaceView
 import dev.sweepwave.poc.geometry.ViewMode
 import dev.sweepwave.poc.session.Attachment
 import dev.sweepwave.poc.session.ReplaySession
+import dev.sweepwave.poc.signal.FilterStage
 import java.util.concurrent.locks.LockSupport
 
 /** Experimental benchmark host. Only callbacks touch the view, only the worker owns the lease. */
@@ -80,10 +81,14 @@ class WaveformSurface(
         private var posts = 0L
         private var skipped = 0L
         private var lastPost = 0L
+        private var seenFilters: Map<String, List<FilterStage>>? = null
 
         override fun run() {
             try {
                 while (!stopping && !session.isClosing) {
+                    // A filter change alters the pleth range; reconfigure with the same layout.
+                    val filters = session.displayFilters
+                    if (filters !== seenFilters) { seenFilters = filters; active = null }
                     val layout = request
                     if (layout != null && layout != active) {
                         val views = scene.viewports(layout.w, layout.h, layout.mode)

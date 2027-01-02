@@ -13,6 +13,8 @@ import dev.sweepwave.poc.geometry.VertexOp
 import dev.sweepwave.poc.session.Attachment
 import dev.sweepwave.poc.session.DrawLease
 import dev.sweepwave.poc.session.ReplaySession
+import dev.sweepwave.poc.signal.FilterStage
+import dev.sweepwave.poc.signal.Response
 import dev.sweepwave.poc.time.NS_PER_SECOND
 import java.util.Locale
 
@@ -24,6 +26,7 @@ class WaveformView(context: Context, private val session: ReplaySession, private
     private val scene=WaveformScene(session,resources.displayMetrics.density,traceStyle,profileEnabled,showGrid,showTrace,gridBackend)
     private val metrics=timingName?.let{DrawMetrics(it)}
     private var seenVersion = -1L
+    private var seenFilters: Map<String, List<FilterStage>>? = null
     private val poll = object:Runnable {
         override fun run() {
             if(!isAttachedToWindow)return
@@ -32,6 +35,9 @@ class WaveformView(context: Context, private val session: ReplaySession, private
                 seenVersion=version
                 invalidate()
             }
+            // A filter change alters the pleth range; reconfigure without a resize.
+            val filters=session.displayFilters
+            if(filters!==seenFilters) { seenFilters=filters; configureForSize() }
             postDelayed(this,if(forceRedraw)100 else 25)
         }
     }
@@ -44,6 +50,7 @@ class WaveformView(context: Context, private val session: ReplaySession, private
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        seenFilters=session.displayFilters
         configureForSize()
         seenVersion=-1L
         removeCallbacks(poll)
@@ -147,7 +154,8 @@ internal class WaveformScene(
         return session.plan.channels.associate { c ->
             val (lo,hi)=when(c.kind) {
                 SignalKind.ECG -> -0.5 to 1.3
-                SignalKind.PLETH -> 0.0 to 1.2
+                // High-pass centres the pleth on zero; the symmetric range keeps the lower half visible at the same span.
+                SignalKind.PLETH -> if (session.displayFilters[c.id].orEmpty().any { it.response == Response.HIGH_PASS }) -0.6 to 0.6 else 0.0 to 1.2
                 SignalKind.IMPEDANCE_RESP -> -1.0 to 1.0
             }
             c.id to Viewport(mode,w,h,6*NS_PER_SECOND,lo,hi,
@@ -165,7 +173,7 @@ internal class WaveformScene(
             val c=session.plan.channels.first{it.id==m.channelId}
             val color=colors[i%colors.size]
             paint.style=Paint.Style.FILL;paint.isAntiAlias=true
-            paint.color=Color.rgb(236, 242, 248)
+            paint.color=color
             paint.textSize=labelHeight*0.62f
             val availability=status.channels.firstOrNull{it.id==c.id}?.availability?.name?.replace('_',' ') ?: "WAITING"
             val filtered=if(session.displayFilters[c.id].isNullOrEmpty())"" else "  •  FILTERED VIEW"
@@ -223,6 +231,7 @@ internal class WaveformScene(
             p.color=spanColors[sp.kind.ordinal]
             canvas.drawRect(x0,0f,x1,barHeight,p)
             val text=spanLabels[sp.kind.ordinal]
+            p.color=Color.rgb(236,242,248)
             if(p.measureText(text)+8f<=x1-x0)canvas.drawText(text,x0+4f,barHeight+p.textSize,p)
         }
     }
