@@ -7,7 +7,20 @@ import kotlin.math.*
 /** Synthetic mathematical examples only; not a physiological or diagnostic model. */
 data class GeneratedSample(val sequence: Long, val timeNs: Long, val value: Double, val quality: SampleQuality)
 
-class SyntheticSignal(private val seed: Long) {
+/** Optional slow drift and mains interference; synthetic only. */
+data class SyntheticArtifacts(
+    val driftHz: Double,
+    val driftAmplitude: Double,
+    val toneHz: Double,
+    val toneAmplitude: Double
+) {
+    init {
+        require(driftHz.isFinite() && driftAmplitude.isFinite() && toneHz.isFinite() && toneAmplitude.isFinite())
+        require(driftHz > 0 && toneHz > 0)
+    }
+}
+
+class SyntheticSignal(private val seed: Long, private val artifacts: SyntheticArtifacts? = null) {
     fun sample(channel: RegularChannel, sequence: Long): GeneratedSample {
         require(sequence in 0 until channel.timeline.sampleCount)
         val t = channel.timeline.timeAt(sequence)
@@ -15,7 +28,7 @@ class SyntheticSignal(private val seed: Long) {
         val cardiac = phase(t, 800_000_000L)
         val respiratory = phase(t, 4 * NS_PER_SECOND)
         val noise = noise(channel.id, sequence)
-        val value = when (channel.kind) {
+        var value = when (channel.kind) {
             SignalKind.ECG ->
                 0.13 * bump(cardiac, 0.15, 0.035) -
                 0.18 * bump(cardiac, 0.29, 0.012) +
@@ -28,6 +41,14 @@ class SyntheticSignal(private val seed: Long) {
                 0.18 + pulse + 0.09 * bump(p, 0.38, 0.045) + 0.015 * sin(2 * PI * respiratory) + 0.002 * noise
             }
             SignalKind.IMPEDANCE_RESP -> 0.65 * sin(2 * PI * respiratory) + 0.09 * sin(4 * PI * respiratory) + 0.002 * noise
+        }
+        artifacts?.let {
+            // Slot time in seconds; the tone needs headroom below the Nyquist rate.
+            val seconds = t.toDouble() / NS_PER_SECOND
+            value += it.driftAmplitude * sin(2 * PI * it.driftHz * seconds)
+            val nyquist = channel.timeline.rate.numerator.toDouble() / (2 * channel.timeline.rate.denominator)
+            if (it.toneHz < nyquist)
+                value += it.toneAmplitude * sin(2 * PI * it.toneHz * seconds)
         }
         check(value.isFinite())
         return GeneratedSample(sequence, t, value, SampleQuality.VALID)

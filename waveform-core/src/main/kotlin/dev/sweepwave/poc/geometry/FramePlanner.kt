@@ -22,11 +22,19 @@ class GeometryFrame internal constructor(
     val size: Int,
     private val x: FloatArray,
     private val y: FloatArray,
-    private val op: ByteArray
+    private val op: ByteArray,
+    val spanCount: Int,
+    private val spanX0: FloatArray,
+    private val spanX1: FloatArray,
+    private val spanKind: ByteArray
 ) {
     fun vertexAt(index: Int): Vertex {
         require(index in 0 until size)
         return Vertex(x[index], y[index], VertexOp.entries[op[index].toInt()])
+    }
+    fun spanAt(index: Int): NoDataSpan {
+        require(index in 0 until spanCount)
+        return NoDataSpan(spanX0[index], spanX1[index], SampleQuality.entries[spanKind[index].toInt()])
     }
     /** Copy to caller-owned scratch arrays; no pooled buffer is exposed. */
     internal fun copyPrimitives(lines: FloatArray, points: FloatArray): Pair<Int,Int> {
@@ -105,11 +113,13 @@ object FramePlanner {
     }
 
     internal fun planInto(snapshot: TraceSnapshot, watermarkNs: Long, viewport: Viewport,
-                          identity: FrameIdentity, writer: VertexBuffer): GeometryFrame {
+                          identity: FrameIdentity, writer: VertexBuffer,
+                          spans: SpanBuffer = SpanBuffer(snapshot.size + 1)): GeometryFrame {
         require(watermarkNs in -1..MAX_EPOCH_NS)
         val timeline = snapshot.channel.timeline
         val intervalCeil = (NS_PER_SECOND * timeline.rate.denominator + timeline.rate.numerator - 1) / timeline.rate.numerator
         require(viewport.durationNs <= 30 * NS_PER_SECOND - intervalCeil)
+        planSpans(snapshot, watermarkNs, viewport, spans)
         writer.reset()
         val lower = viewport.lowerTime(watermarkNs)
         val sweep = viewport.mode == ViewMode.SWEEP
@@ -150,16 +160,19 @@ object FramePlanner {
             }
         }
         return GeometryFrame(identity,viewport,watermarkNs,snapshot.channel.id,head?.toFloat(),
-            finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op)
+            finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op,
+            spans.size,spans.x0,spans.x1,spans.kind)
     }
 
     /** Experimental timestamp-only variant; reference clipping and projection retained. */
     internal fun planCursorInto(snapshot: TraceSnapshot, watermarkNs: Long, viewport: Viewport,
-                          identity: FrameIdentity, writer: VertexBuffer): GeometryFrame {
+                          identity: FrameIdentity, writer: VertexBuffer,
+                          spans: SpanBuffer = SpanBuffer(snapshot.size + 1)): GeometryFrame {
         require(watermarkNs in -1..MAX_EPOCH_NS)
         val timeline = snapshot.channel.timeline
         val intervalCeil = (NS_PER_SECOND * timeline.rate.denominator + timeline.rate.numerator - 1) / timeline.rate.numerator
         require(viewport.durationNs <= 30 * NS_PER_SECOND - intervalCeil)
+        planSpans(snapshot, watermarkNs, viewport, spans)
         writer.reset()
         val lower = viewport.lowerTime(watermarkNs)
         val sweep = viewport.mode == ViewMode.SWEEP
@@ -202,7 +215,8 @@ object FramePlanner {
             }
         }
         return GeometryFrame(identity,viewport,watermarkNs,snapshot.channel.id,head?.toFloat(),
-            finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op)
+            finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op,
+            spans.size,spans.x0,spans.x1,spans.kind)
     }
 
     /** Candidate: common uncut, in-range edges bypass general clipping.
@@ -210,11 +224,13 @@ object FramePlanner {
      * and Float conversion are identical to the reference.
      */
     internal fun planFastInto(snapshot:TraceSnapshot,watermarkNs:Long,viewport:Viewport,
-                              identity:FrameIdentity,writer:VertexBuffer):GeometryFrame {
+                              identity:FrameIdentity,writer:VertexBuffer,
+                              spans:SpanBuffer=SpanBuffer(snapshot.size+1)):GeometryFrame {
         require(watermarkNs in -1..MAX_EPOCH_NS)
         val timeline=snapshot.channel.timeline
         val intervalCeil=(NS_PER_SECOND*timeline.rate.denominator+timeline.rate.numerator-1)/timeline.rate.numerator
         require(viewport.durationNs<=30*NS_PER_SECOND-intervalCeil)
+        planSpans(snapshot,watermarkNs,viewport,spans)
         writer.reset()
         val lower=viewport.lowerTime(watermarkNs)
         val sweep=viewport.mode==ViewMode.SWEEP
@@ -272,7 +288,8 @@ object FramePlanner {
             }
         }
         return GeometryFrame(identity,viewport,watermarkNs,snapshot.channel.id,head?.toFloat(),
-            finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op)
+            finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op,
+            spans.size,spans.x0,spans.x1,spans.kind)
     }
 
     private fun drawEdge(at:Long,araw:Double,bt:Long,braw:Double,lower: Long,upper: Long,

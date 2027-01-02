@@ -11,15 +11,17 @@ data class Fault(
     val chunkOrdinal: Long,
     val kind: FaultKind,
     val delayNs: Long = 0,
-    val sampleOffset: Int = 0
+    val sampleOffset: Int = 0,
+    val sampleCount: Int = 1
 ) {
     init {
         require(channelId.isNotBlank() && channelId.length <= 64)
         require(chunkOrdinal in 0 until MAX_SAMPLES)
         require(delayNs in 0..MAX_EPOCH_NS)
         require(sampleOffset in 0..255)
-        if (kind == FaultKind.DROP) require(delayNs == 0L && sampleOffset == 0)
-        if (kind == FaultKind.DELAY || kind == FaultKind.DUPLICATE) require(sampleOffset == 0)
+        require(sampleCount in 1..256)
+        if (kind == FaultKind.DROP) require(delayNs == 0L && sampleOffset == 0 && sampleCount == 1)
+        if (kind == FaultKind.DELAY || kind == FaultKind.DUPLICATE) require(sampleOffset == 0 && sampleCount == 1)
     }
 }
 
@@ -30,13 +32,14 @@ data class SourceEvent internal constructor(
     val eventOrdinal: Long,
     val deliveryNs: Long,
     internal val mutation: FaultKind? = null,
-    internal val mutationOffset: Int = 0
+    internal val mutationOffset: Int = 0,
+    internal val mutationCount: Int = 1
 ) {
     val lastSequence: Long get() = firstSequence + count - 1
     fun sampleAt(offset: Int, generator: SyntheticSignal): GeneratedSample {
         require(offset in 0 until count)
         val original = generator.sample(channel, firstSequence + offset)
-        if (offset != mutationOffset) return original
+        if (offset < mutationOffset || offset >= mutationOffset + mutationCount) return original
         return when (mutation) {
             FaultKind.CONFLICT -> original.copy(value = original.value + 0.125)
             FaultKind.INVALID -> original.copy(quality = SampleQuality.INVALID)
@@ -89,7 +92,7 @@ class EventOracle(val plan: ReplayPlan, faults: List<Fault> = emptyList()) {
                 val primary = edits.filter { it.value.kind != FaultKind.DUPLICATE && it.value.kind != FaultKind.CONFLICT }
                 require(primary.size <= 1) { "Multiple primary overrides for one chunk" }
                 for ((scriptIndex, fault) in edits) {
-                    require(fault.sampleOffset < normal.count) { "Fault sample outside chunk" }
+                    require(fault.sampleOffset + fault.sampleCount <= normal.count) { "Fault sample outside chunk" }
                     val extra = fault.kind == FaultKind.DUPLICATE || fault.kind == FaultKind.CONFLICT
                     if (!extra) replaced.add(Key(cursor.channel.id, target))
                     if (fault.kind == FaultKind.DROP) continue
@@ -98,7 +101,8 @@ class EventOracle(val plan: ReplayPlan, faults: List<Fault> = emptyList()) {
                         eventOrdinal = if (extra) MAX_SAMPLES + scriptIndex else normal.eventOrdinal,
                         deliveryNs = delivery,
                         mutation = fault.kind,
-                        mutationOffset = fault.sampleOffset
+                        mutationOffset = fault.sampleOffset,
+                        mutationCount = fault.sampleCount
                     )
                     if (delivery > plan.endCutoffNs) {
                         excludedEventCount++

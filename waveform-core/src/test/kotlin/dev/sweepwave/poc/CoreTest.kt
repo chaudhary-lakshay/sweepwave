@@ -95,12 +95,14 @@ class CoreTest {
     }
     @Test fun memoryBudgetMatchesReview() {
         val r = SampleRate(1000)
-        assertEquals(3_806_978L, Reservation.channelBytes(r))
+        // channelBytes: 270018 + 10234 + 270018 + 3240324 + 810081 + 16384 = 4617059
+        assertEquals(4_617_059L, Reservation.channelBytes(r))
         fun plan(n: Int, stress: Boolean) = ReplayPlan((1..n).map {
             RegularChannel("ch$it", SignalKind.ECG, "mV", RegularTimeline(r, 0, 1000))
         }, stress)
-        assertEquals(11_767_302L, plan(3,false).reservedBytes)
-        assertEquals(46_030_104L, plan(12,true).reservedBytes)
+        // 346368 + 3 * 4617059 = 14197545; 346368 + 12 * 4617059 = 55751076
+        assertEquals(14_197_545L, plan(3,false).reservedBytes)
+        assertEquals(55_751_076L, plan(12,true).reservedBytes)
     }
     @Test fun planOwnsChannelList() {
         val input = mutableListOf(RegularChannel("x", SignalKind.ECG, null, RegularTimeline(SampleRate(1), 0, 1)))

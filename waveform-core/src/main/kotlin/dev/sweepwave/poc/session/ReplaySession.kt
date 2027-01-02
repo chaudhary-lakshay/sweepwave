@@ -5,6 +5,7 @@ import dev.sweepwave.poc.api.ReplayPlan
 import dev.sweepwave.poc.engine.*
 import dev.sweepwave.poc.geometry.*
 import dev.sweepwave.poc.source.Fault
+import dev.sweepwave.poc.source.SyntheticArtifacts
 import dev.sweepwave.poc.store.SnapshotBuffer
 import dev.sweepwave.poc.time.*
 import java.util.ArrayDeque
@@ -48,6 +49,12 @@ class DrawLease internal constructor(
     @Synchronized fun vertex(channel: Int, index: Int): Vertex {
         check(!closed); return frames[channel].vertexAt(index)
     }
+    @Synchronized fun spanCount(channel: Int): Int {
+        check(!closed); return frames[channel].spanCount
+    }
+    @Synchronized fun span(channel: Int, index: Int): NoDataSpan {
+        check(!closed); return frames[channel].spanAt(index)
+    }
     @Synchronized fun copyPrimitives(channel:Int, lines:FloatArray, points:FloatArray):Pair<Int,Int> {
         check(!closed);return frames[channel].copyPrimitives(lines,points)
     }
@@ -75,7 +82,8 @@ class ReplaySession(
     private val profileEnabled:Boolean=false,
     private val fastPlanner:Boolean=false,
     private val cursorPlanner:Boolean=false,
-    private val analysis: EcgAnalysis? = null
+    private val analysis: EcgAnalysis? = null,
+    artifacts: SyntheticArtifacts? = null
 ) {
     private data class Command(val action: Control, val receipt: Receipt<Outcome>)
     private data class Config(val token: Attachment, val revision: Long, val views: Map<String,Viewport>)
@@ -84,6 +92,10 @@ class ReplaySession(
         val buffers = plan.channels.associate { c ->
             val cap = (c.timeline.rate.ceilSamples(30 * NS_PER_SECOND)+2).toInt()
             c.id to VertexBuffer(4*cap+4)
+        }
+        val spanBuffers = plan.channels.associate { c ->
+            val cap = (c.timeline.rate.ceilSamples(30 * NS_PER_SECOND)+2).toInt()
+            c.id to SpanBuffer(cap + 1)
         }
         var frames: List<GeometryFrame> = emptyList()
         var publishedAtNs=0L
@@ -94,7 +106,7 @@ class ReplaySession(
         fun free() = !building && !latest && !drawing
     }
     private val gate = Object()
-    private val engine = SessionEngine(plan,clock,seed,faults)
+    private val engine = SessionEngine(plan,clock,seed,faults,artifacts)
     private val slots = List(3) { Slot(plan) }
     private val inputs = plan.channels.associate { c ->
         c.id to SnapshotBuffer((c.timeline.rate.ceilSamples(30 * NS_PER_SECOND)+2).toInt())
@@ -285,9 +297,9 @@ class ReplaySession(
                 val t0=stamp()
                 val snapshot=engine.visibleSnapshot(c.id,v.lowerTime(st.watermarkNs),st.watermarkNs,inputs.getValue(c.id))
                 val t1=stamp()
-                val frame=if(cursorPlanner)FramePlanner.planCursorInto(snapshot,st.watermarkNs,v,id,slot.buffers.getValue(c.id))
-                else if(fastPlanner)FramePlanner.planFastInto(snapshot,st.watermarkNs,v,id,slot.buffers.getValue(c.id))
-                else FramePlanner.planInto(snapshot,st.watermarkNs,v,id,slot.buffers.getValue(c.id))
+                val frame=if(cursorPlanner)FramePlanner.planCursorInto(snapshot,st.watermarkNs,v,id,slot.buffers.getValue(c.id),slot.spanBuffers.getValue(c.id))
+                else if(fastPlanner)FramePlanner.planFastInto(snapshot,st.watermarkNs,v,id,slot.buffers.getValue(c.id),slot.spanBuffers.getValue(c.id))
+                else FramePlanner.planInto(snapshot,st.watermarkNs,v,id,slot.buffers.getValue(c.id),slot.spanBuffers.getValue(c.id))
                 if(profileEnabled){snapshotNs+=t1-t0;geometryNs+=System.nanoTime()-t1}
                 frame
             }

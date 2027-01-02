@@ -13,7 +13,9 @@ enum class Availability { WAITING, BEFORE_START, AVAILABLE, UNAVAILABLE, STALE, 
 data class ChannelCounts(
     val attempted: Long, val pending: Int, val valid: Long, val invalid: Long,
     val missing: Long, val duplicate: Long, val conflict: Long, val late: Long,
-    val discarded: Long, val overflow: Long, val evicted: Long
+    val discarded: Long, val overflow: Long, val evicted: Long,
+    // Parts of invalid, not additional committed slots.
+    val saturated: Long = 0, val warmup: Long = 0
 ) {
     val committed: Long get() = valid + invalid + missing
     val accounted: Long get() = pending.toLong() + valid + invalid + duplicate + conflict + late + discarded + overflow
@@ -34,7 +36,7 @@ data class EngineStatus(
  */
 class SessionEngine(
     val plan: ReplayPlan, private val clock: MonotonicClock, seed: Long,
-    faults: List<Fault> = emptyList()
+    faults: List<Fault> = emptyList(), artifacts: SyntheticArtifacts? = null
 ) {
     companion object {
         const val DELAY_NS = 500_000_000L
@@ -46,19 +48,21 @@ class SessionEngine(
         var trace = TraceStore(meta, (meta.timeline.rate.ceilSamples(30 * NS_PER_SECOND) + 2).toInt())
         var attempted=0L; var valid=0L; var invalid=0L; var missing=0L
         var duplicate=0L; var conflict=0L; var late=0L; var discarded=0L; var overflow=0L
+        var saturated=0L; var warmup=0L
         var next=0L
         var lastValid: Long? = null
         var lastQuality: SampleQuality? = null
         fun reset() {
             pending.discard(); trace.reset(); attempted=0; valid=0; invalid=0; missing=0
             duplicate=0; conflict=0; late=0; discarded=0; overflow=0; next=0
+            saturated=0; warmup=0
             lastValid=null; lastQuality=null
         }
-        fun counts() = ChannelCounts(attempted,pending.size,valid,invalid,missing,duplicate,conflict,late,discarded,overflow,trace.evicted)
+        fun counts() = ChannelCounts(attempted,pending.size,valid,invalid,missing,duplicate,conflict,late,discarded,overflow,trace.evicted,saturated,warmup)
     }
 
     private val script = faults.toList().also { require(it.size <= EventOracle.MAX_FAULTS) }
-    private val generator = SyntheticSignal(seed)
+    private val generator = SyntheticSignal(seed, artifacts)
     private var source = EventOracle(plan, script)
     private var grid = CutoffGrid(plan.endCutoffNs, STEP_NS)
     private var channels = plan.channels.associate { it.id to Channel(it) }
@@ -164,6 +168,8 @@ class SessionEngine(
                 when (s.quality) {
                     SampleQuality.VALID -> { c.valid++; c.lastValid = timestamp }
                     SampleQuality.MISSING -> c.missing++
+                    SampleQuality.SATURATED -> { c.invalid++; c.saturated++ }
+                    SampleQuality.WARMUP -> { c.invalid++; c.warmup++ }
                     else -> c.invalid++
                 }
                 c.lastQuality = s.quality
