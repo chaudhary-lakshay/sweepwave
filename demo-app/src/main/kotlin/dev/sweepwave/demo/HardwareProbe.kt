@@ -753,7 +753,8 @@ object HardwareProbe {
         val rowH=75
         val h=n*(rowH+ROW_GAP)
         val chs=(1..n).map { channel("S$it",SignalKind.ECG,1000L) }
-        val scene=Scene(plan(chs),ReplayScenario.INTERFERENCE.artifacts,rowH,ViewMode.SWEEP)
+        // The fake clock cannot go back: one scene per candidate.
+        fun newScene()=Scene(plan(chs),ReplayScenario.INTERFERENCE.artifacts,rowH,ViewMode.SWEEP)
         // Only the watermarks 8.5, 8.9, 9.3, 9.7 and 10.1 s.
         val wms=listOf(8_500_000_000L,8_900_000_000L,9_300_000_000L,9_700_000_000L,10_100_000_000L)
         val caps=IntArray(n){4*(chs[it].timeline.rate.numerator.toInt()*6+3)+4}
@@ -809,7 +810,8 @@ object HardwareProbe {
             // R5 counters of the hardware and of the software picture.
             val hwC=IntArray(4);val swC=IntArray(4)
             var holeRuns=0;var holeCols=0;var cpuMs=0L;var cpuFrames=0;var wallNs=0L
-            for(wm in wms) {
+            val scene=newScene()
+            try{for(wm in wms) {
                 scene.frameAt(wm).use { lease ->
                     bitmap.eraseColor(bg)
                     drawTruth(Canvas(bitmap),lease)
@@ -879,7 +881,7 @@ object HardwareProbe {
                     val cpu1=renderCpuMs()
                     if(cpu0!=null && cpu1!=null) { cpuMs+=cpu1!!-cpu0!!; cpuFrames+=100 }
                 }
-            }
+            }}finally{scene.close()}
             val cpuPer=if(cpuFrames>0)"%.4f".format(cpuMs.toDouble()/cpuFrames) else "n/a"
             val wallPer="%.3f".format(wallNs.toDouble()/100/1e6)
             val line="s7 $label compared=${hwC[0]} over1=${hwC[1]} maxRows=${hwC[2]} presenceDiff=${hwC[3]} holes=$holeRuns/$holeCols cpuMsPerFrame=$cpuPer wallMsPerFrame=$wallPer soft: compared=${swC[0]} over1=${swC[1]} maxRows=${swC[2]} presenceDiff=${swC[3]}"
@@ -893,7 +895,7 @@ object HardwareProbe {
             lines+=measure("c-LOSSLESS_HAIRLINE",painterDraw(TraceStyle.LOSSLESS_HAIRLINE))
             lines+=measure("d-paired-noaa",customDraw(false))
             lines+=measure("e-paired-aa",customDraw(true))
-        } finally { scene.close(); off.close(); bitmap.recycle(); bitmap2.recycle() }
+        } finally { off.close(); bitmap.recycle(); bitmap2.recycle() }
         Log.i(TAG,"DONE s7")
         return lines.joinToString("\n")
     }
