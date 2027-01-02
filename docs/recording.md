@@ -99,3 +99,36 @@ Reading never allocates from a number in the file before the limit is checked. T
 | T11 | the quickstart code of the README is compiled and run as a test | passes |
 | T12 | tablet: record all states with a filter, save, read, replay, compare, copy through the export function to a private file; cancel the system screen; rotation by the app's own orientation request | equal, no crash |
 | T13 | APK: no model, recording or data file; permissions as before | checked |
+
+# Results, 2 January 2027
+
+**Tests.** 543 tests, 0 failed, 7 skipped (the `ecg-native` tests without their desktop library); 48 of them are new. The 495 earlier tests are unchanged. The build with the optional AI option compiles.
+
+**Does a broken program fail the tests?** Seven faults were put into the code on purpose: no CRC check, end counts not compared, time not compared, restart not noticed, values changed slightly, a fault mark over a missing sample, no file limit. Six failed at once. The fault mark did not; a test was added and now fails with it too.
+
+**Tablet** (Mason MGQ300, benchmark app, no device setting changed):
+
+- T12, run four times, passed each time: 12 seconds of all sample states with a display filter, saved, read, replayed in real time and recorded again. Same samples, same file bytes. The export function wrote an identical copy to a private file. A cut file and a file with one changed byte were refused. About 264 KB; saving with read-back 196 to 208 ms, reading 70 ms, exporting 73 to 78 ms.
+- Three of the four runs stopped at the same slot and have the same CRC.
+- By hand through the screen: record, Back asks first, stop, save, replay to the end ("Replay counts equal the recording"), delete.
+- Rotation in the middle of a recording: it went on without a lost slot beyond the planned gaps. Home button: paused with its data and could be resumed.
+- The system's create-document screen was opened and left with Back: "Export cancelled."
+
+**APK (T13).** Default 9,269,122 bytes, sha256 `32e440e34fe8f607c48e6e21d36c178ad79e8e0f3cbd413d69a18c2fe6289bfc`. Benchmark 6,772,496 bytes, sha256 `a76fae3b0438d41616831c02df5932fd11502cd39873050cd0f3765da118ab30`. Neither contains a model, recording or data file. Permissions as before: only the app's own receiver permission that AndroidX adds.
+
+**Found in review and corrected before the commit.** A failed save threw the recording away. Discard left the session running. The read-back stream stayed open. An endless list of channels was not stopped.
+
+# Limits
+
+- A running recording is only in memory. If the app dies, it is lost.
+- No document was written through the system screen on the tablet, because that would put a file in the user's folders. The same export function was checked with a private file. Errors of other storage apps, and the deletion of an unfinished document, are not tested.
+- Full disk, and the largest file (1,000,000 slots), were not tried on the tablet. The limits are tested on the desktop.
+- There is no import screen. `Recording.read` can read any stream that an app opens itself.
+- Counters of late, duplicate and conflicting deliveries are not in the file. A late sample is a missing slot there.
+- The decimal text of a number can differ between Java versions. The value read back is the same; byte-identical files are only promised on the same runtime. Files were not exchanged between tablet and desktop.
+- Recorded sessions are synthetic. This is not a live sensor interface.
+- A benchmark-only start option turns the Recordings screen once, for the rotation check.
+
+# Who did what
+
+Code, tests and the README were written by Qwen 4 35B (Andorra) from written tasks. Planning, contract, review, test runs, tablet checks, these results and small corrections were done by Claude Opus. The small corrections: compile errors, the channel limit while reading, the count of invalid slots, the end-line reason, closing the read-back stream, the test for missing samples, the label and comments in the example, the rotation option, and wrong statements in the README.
