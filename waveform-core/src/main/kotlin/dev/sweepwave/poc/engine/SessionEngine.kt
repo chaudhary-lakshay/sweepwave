@@ -2,6 +2,8 @@ package dev.sweepwave.poc.engine
 
 import dev.sweepwave.poc.api.*
 import dev.sweepwave.poc.source.*
+import dev.sweepwave.poc.signal.DisplayFilter
+import dev.sweepwave.poc.signal.FilterStage
 import dev.sweepwave.poc.store.*
 import dev.sweepwave.poc.time.*
 import kotlin.math.abs
@@ -46,6 +48,9 @@ class SessionEngine(
     private class Channel(val meta: RegularChannel) {
         val pending = PendingStore((meta.timeline.rate.ceilSamples(DELAY_NS + STEP_NS) + 2).toInt())
         var trace = TraceStore(meta, (meta.timeline.rate.ceilSamples(30 * NS_PER_SECOND) + 2).toInt())
+        // Display-only filter path; null until a filter is set, no cost without one.
+        var filter: DisplayFilter? = null
+        var display: TraceStore? = null
         var attempted=0L; var valid=0L; var invalid=0L; var missing=0L
         var duplicate=0L; var conflict=0L; var late=0L; var discarded=0L; var overflow=0L
         var saturated=0L; var warmup=0L
@@ -53,7 +58,7 @@ class SessionEngine(
         var lastValid: Long? = null
         var lastQuality: SampleQuality? = null
         fun reset() {
-            pending.discard(); trace.reset(); attempted=0; valid=0; invalid=0; missing=0
+            pending.discard(); trace.reset(); display?.reset(); filter?.reset(); attempted=0; valid=0; invalid=0; missing=0
             duplicate=0; conflict=0; late=0; discarded=0; overflow=0; next=0
             saturated=0; warmup=0
             lastValid=null; lastQuality=null
@@ -173,9 +178,13 @@ class SessionEngine(
                     else -> c.invalid++
                 }
                 c.lastQuality = s.quality
-                c.trace.append(s); c.next++
+                c.trace.append(s)
+                val f = c.filter
+                if (f != null) c.display!!.append(filteredSlot(s, f))
+                c.next++
             }
             c.trace.evictBefore(nextWatermark)
+            c.display?.evictBefore(nextWatermark)
             check(c.counts().accounted == c.attempted)
         }
         grid.seal(cutoff); watermark = nextWatermark; active = null
@@ -187,14 +196,56 @@ class SessionEngine(
         return grid.ready(elapsed) != null
     }
 
+    // Rule 10: a slot that is not VALID keeps its quality with value NaN.
+    private fun filteredSlot(s: GeneratedSample, f: DisplayFilter): GeneratedSample =
+        if (s.quality == SampleQuality.VALID) f.process(s) else s.copy(value = Double.NaN)
+
+    /** The full new display filter choice; legal in every state. An error changes nothing. */
+    fun setDisplayFilters(filters: Map<String, List<FilterStage>>) {
+        // Build everything first; an unknown channel or bad frequency throws before any change.
+        val built = LinkedHashMap<String, DisplayFilter>()
+        for ((id, stages) in filters) {
+            val c = channels[id] ?: throw IllegalArgumentException("Unknown channel: $id")
+            if (stages.isNotEmpty())
+                built[id] = DisplayFilter(c.meta.timeline.rate, stages, markWarmup = true)
+        }
+        // Every channel gets the new choice; absent from the map means back to the raw trace.
+        for (c in channels.values) {
+            val f = built[c.meta.id]
+            if (f == null) { c.filter = null; c.display = null; continue }
+            // Rule 11: recompute from the kept raw history into a new store at trace.first.
+            val cap = (c.meta.timeline.rate.ceilSamples(30 * NS_PER_SECOND) + 2).toInt()
+            val store = TraceStore(c.meta, cap, filtered = true)
+            store.reset(c.trace.first)
+            val snap = c.trace.snapshot()
+            for (i in 0 until snap.size)
+                store.append(filteredSlot(snap.sampleAt(i), f))
+            c.filter = f; c.display = store
+        }
+    }
+
     internal fun visibleSnapshot(channelId: String, lower: Long, upper: Long, buffer: SnapshotBuffer): TraceSnapshot {
         check(state != EngineState.STOPPED && state != EngineState.ERROR)
         return channels.getValue(channelId).trace.visibleSnapshot(lower,upper,buffer)
     }
 
+    internal fun visibleDisplaySnapshot(channelId: String, lower: Long, upper: Long, buffer: SnapshotBuffer): TraceSnapshot {
+        check(state != EngineState.STOPPED && state != EngineState.ERROR)
+        val c = channels.getValue(channelId)
+        val d = c.display ?: return c.trace.visibleSnapshot(lower,upper,buffer)
+        return d.visibleSnapshot(lower,upper,buffer)
+    }
+
     fun snapshot(channelId: String): TraceSnapshot {
         check(state != EngineState.STOPPED && state != EngineState.ERROR) { "No display snapshot in terminal state" }
         return channels.getValue(channelId).trace.snapshot()
+    }
+
+    /** Display snapshot: the filtered trace when a filter is set, else the raw trace. */
+    fun displaySnapshot(channelId: String): TraceSnapshot {
+        check(state != EngineState.STOPPED && state != EngineState.ERROR) { "No display snapshot in terminal state" }
+        val c = channels.getValue(channelId)
+        return c.display?.snapshot() ?: c.trace.snapshot()
     }
 
     private fun availability(c: Channel): Availability {

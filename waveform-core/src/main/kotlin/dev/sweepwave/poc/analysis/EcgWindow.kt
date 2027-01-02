@@ -122,6 +122,7 @@ object EcgWindowPreparer {
 
     fun prepare(snapshot: TraceSnapshot, startNs: Long): EcgWindowResult {
         require(startNs >= 0)
+        require(!snapshot.filtered) { "A filtered snapshot is not an analysis input" }
         val t = snapshot.channel.timeline
         val rate = t.rate
         fun rejected(reason: EcgRejection, metrics: EcgWindowMetrics? = null) =

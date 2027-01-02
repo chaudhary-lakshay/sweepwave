@@ -50,7 +50,8 @@ class TraceSnapshot internal constructor(
     private val values: DoubleArray,
     private val qualities: ByteArray,
     val size: Int = values.size,
-    internal val retainedFirstSequence: Long = firstSequence
+    internal val retainedFirstSequence: Long = firstSequence,
+    val filtered: Boolean = false
 ) {
     internal fun timeAt(index: Int): Long = channel.timeline.timeAt(firstSequence + index)
     internal fun valueAt(index: Int): Double = values[index]
@@ -63,7 +64,8 @@ class TraceSnapshot internal constructor(
     }
 }
 
-internal class TraceStore(private val channel: RegularChannel, capacity: Int) {
+internal class TraceStore(private val channel: RegularChannel, capacity: Int,
+                          private val filtered: Boolean = false) {
     private val values = DoubleArray(capacity)
     private val qualities = ByteArray(capacity)
     var first = 0L
@@ -88,7 +90,7 @@ internal class TraceStore(private val channel: RegularChannel, capacity: Int) {
             first++; evicted++
         }
     }
-    fun reset() { first = 0; next = 0; evicted = 0 }
+    fun reset(at: Long = 0) { first = at; next = at; evicted = 0 }
     fun visibleSnapshot(lower: Long, upper: Long, buffer: SnapshotBuffer): TraceSnapshot {
         val timeline = channel.timeline
         val from = maxOf(first, (timeline.expectedThrough(lower - 1) - 1).coerceAtLeast(0)).coerceAtMost(next)
@@ -100,7 +102,7 @@ internal class TraceStore(private val channel: RegularChannel, capacity: Int) {
             buffer.values[i] = values[slot]
             buffer.qualities[i] = qualities[slot]
         }
-        return TraceSnapshot(channel,from,buffer.values,buffer.qualities,n,first)
+        return TraceSnapshot(channel,from,buffer.values,buffer.qualities,n,first,filtered)
     }
     fun snapshot(): TraceSnapshot {
         val n = (next - first).toInt()
@@ -111,7 +113,7 @@ internal class TraceStore(private val channel: RegularChannel, capacity: Int) {
             copyValues[i] = values[slot]
             copyQualities[i] = qualities[slot]
         }
-        return TraceSnapshot(channel, first, copyValues, copyQualities)
+        return TraceSnapshot(channel, first, copyValues, copyQualities, filtered = filtered)
     }
 }
 

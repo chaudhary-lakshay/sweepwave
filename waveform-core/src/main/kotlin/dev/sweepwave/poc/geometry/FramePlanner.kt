@@ -128,7 +128,10 @@ object FramePlanner {
             Math.floorMod(t - viewport.originNs, viewport.durationNs).toDouble() * viewport.width / viewport.durationNs
         else (t - lower).toDouble() * viewport.width / viewport.durationNs
         fun visible(t: Long) = t <= watermarkNs && (if (sweep) t > lower else t >= lower)
-        fun valid(i:Int, value:Double) = snapshot.qualityAt(i)==SampleQuality.VALID.ordinal && value.isFinite() && abs(value)<=1e12
+        // A filtered snapshot draws display WARMUP; a raw one breaks there.
+        fun valid(i:Int, value:Double) = (snapshot.qualityAt(i)==SampleQuality.VALID.ordinal ||
+            (snapshot.filtered && snapshot.qualityAt(i)==SampleQuality.WARMUP.ordinal)) &&
+            value.isFinite() && abs(value)<=1e12
         var finalMissing: Float? = null
         var historyUnavailable = false
         if (watermarkNs >= 0) {
@@ -181,7 +184,10 @@ object FramePlanner {
             Math.floorMod(t - viewport.originNs, viewport.durationNs).toDouble() * viewport.width / viewport.durationNs
         else (t - lower).toDouble() * viewport.width / viewport.durationNs
         fun visible(t: Long) = t <= watermarkNs && (if (sweep) t > lower else t >= lower)
-        fun valid(i:Int, value:Double) = snapshot.qualityAt(i)==SampleQuality.VALID.ordinal && value.isFinite() && abs(value)<=1e12
+        // A filtered snapshot draws display WARMUP; a raw one breaks there.
+        fun valid(i:Int, value:Double) = (snapshot.qualityAt(i)==SampleQuality.VALID.ordinal ||
+            (snapshot.filtered && snapshot.qualityAt(i)==SampleQuality.WARMUP.ordinal)) &&
+            value.isFinite() && abs(value)<=1e12
         var finalMissing: Float? = null
         var historyUnavailable = false
         if (watermarkNs >= 0) {
@@ -243,7 +249,10 @@ object FramePlanner {
         val origin=viewport.originNs
         val head=if(watermarkNs>=0 && sweep)viewport.headPhase(watermarkNs).toDouble()*width/duration else null
         fun visible(t:Long)=t<=watermarkNs && (if(sweep)t>lower else t>=lower)
-        fun valid(i:Int,raw:Double)=snapshot.qualityAt(i)==SampleQuality.VALID.ordinal && raw.isFinite() && abs(raw)<=1e12
+        // A filtered snapshot draws display WARMUP; a raw one breaks there.
+        fun valid(i:Int,raw:Double)=(snapshot.qualityAt(i)==SampleQuality.VALID.ordinal ||
+            (snapshot.filtered && snapshot.qualityAt(i)==SampleQuality.WARMUP.ordinal)) &&
+            raw.isFinite() && abs(raw)<=1e12
         var finalMissing:Float?=null
         var historyUnavailable=false
         if(watermarkNs>=0){

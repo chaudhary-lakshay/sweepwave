@@ -4,6 +4,8 @@ import dev.sweepwave.poc.analysis.EcgAnalysis
 import dev.sweepwave.poc.api.ReplayPlan
 import dev.sweepwave.poc.engine.*
 import dev.sweepwave.poc.geometry.*
+import dev.sweepwave.poc.signal.DisplayFilter
+import dev.sweepwave.poc.signal.FilterStage
 import dev.sweepwave.poc.source.Fault
 import dev.sweepwave.poc.source.SyntheticArtifacts
 import dev.sweepwave.poc.store.SnapshotBuffer
@@ -85,7 +87,8 @@ class ReplaySession(
     private val analysis: EcgAnalysis? = null,
     artifacts: SyntheticArtifacts? = null
 ) {
-    private data class Command(val action: Control, val receipt: Receipt<Outcome>)
+    private class Command(val receipt: Receipt<Outcome>, val control: Control? = null,
+                          val filters: Map<String, List<FilterStage>>? = null)
     private data class Config(val token: Attachment, val revision: Long, val views: Map<String,Viewport>)
     private data class Request(val config: Config, val number: Long)
     private class Slot(plan: ReplayPlan) {
@@ -142,6 +145,9 @@ class ReplaySession(
     fun ownerProfile():OwnerProfile=profile
     private fun stamp()=if(profileEnabled)System.nanoTime() else 0L
     private fun publishProfile(){if(profileEnabled)profile=OwnerProfile(tickCount,tickNs,statusNs,buildCount,snapshotNs,geometryNs,buildNs)}
+    /** The applied display filter choice; empty until the first change. */
+    val displayFilters: Map<String, List<FilterStage>> get() = appliedFilters
+    @Volatile private var appliedFilters: Map<String, List<FilterStage>> = emptyMap()
     private val owner: Thread
     init {
         require(shutdownTimeoutMs in 1..60_000)
@@ -160,7 +166,7 @@ class ReplaySession(
         when {
             closing -> r.finish(Outcome.CLOSED)
             commands.size>=32 -> r.finish(Outcome.BUSY)
-            else -> { commands.addLast(Command(control,r)); gate.notifyAll() }
+            else -> { commands.addLast(Command(r,control)); gate.notifyAll() }
         }
         r
     }
@@ -244,9 +250,42 @@ class ReplaySession(
         PoolStatus(slots.count{it.building},slots.count{it.latest},slots.count{it.drawing},slots.count{it.free()})
     }
 
+    /** Caller-thread check, then the same bounded queue as submit; legal in every state. */
+    fun setDisplayFilters(filters: Map<String, List<FilterStage>>): Receipt<Outcome> {
+        // An unknown channel or a bad frequency throws here and changes nothing.
+        for ((id, stages) in filters) {
+            val ch = plan.channels.firstOrNull { it.id == id }
+                ?: throw IllegalArgumentException("Unknown channel: $id")
+            if (stages.isNotEmpty()) DisplayFilter(ch.timeline.rate, stages)
+        }
+        val copy = Collections.unmodifiableMap(filters.mapValues { it.value.toList() })
+        return synchronized(gate) {
+            val r = Receipt<Outcome>()
+            when {
+                closing -> r.finish(Outcome.CLOSED)
+                commands.size >= 32 -> r.finish(Outcome.BUSY)
+                else -> { commands.addLast(Command(r, filters = copy)); gate.notifyAll() }
+            }
+            r
+        }
+    }
+
     private fun apply(c: Command) {
+        val filters = c.filters
+        if (filters != null) {
+            engine.setDisplayFilters(filters)
+            appliedFilters = filters
+            // Drop the latest frame and ask for a new one, also while paused.
+            synchronized(gate) {
+                invalidateLatest()
+                if (!closing) attachment?.let { enqueueRequest(it) }
+            }
+            c.receipt.finish(Outcome.APPLIED)
+            return
+        }
+        val action = c.control!!
         val current=publishedStatus.state
-        val legal=when(c.action) {
+        val legal=when(action) {
             Control.START->current==EngineState.IDLE || current==EngineState.STOPPED
             Control.PAUSE->current==EngineState.RUNNING
             Control.RESUME->current==EngineState.PAUSED
@@ -255,7 +294,7 @@ class ReplaySession(
         }
         if(!legal){c.receipt.finish(Outcome.INVALID_STATE);return}
         try {
-            when(c.action) {
+            when(action) {
                 Control.START->engine.start()
                 Control.PAUSE->engine.pause()
                 Control.RESUME->engine.resume()
@@ -263,9 +302,9 @@ class ReplaySession(
                 Control.RESTART->engine.restart()
             }
             publishedStatus=engine.status()
-            if(c.action in listOf(Control.START,Control.STOP,Control.RESTART)) synchronized(gate) {
+            if(action in listOf(Control.START,Control.STOP,Control.RESTART)) synchronized(gate) {
                 invalidateLatest()
-                if(!closing && c.action!=Control.STOP) attachment?.let{enqueueRequest(it)}
+                if(!closing && action!=Control.STOP) attachment?.let{enqueueRequest(it)}
             }
             c.receipt.finish(Outcome.APPLIED)
         } catch(t: Throwable) {
@@ -295,7 +334,7 @@ class ReplaySession(
             val frames=plan.channels.mapNotNull { c ->
                 val v=r.config.views[c.id] ?: return@mapNotNull null
                 val t0=stamp()
-                val snapshot=engine.visibleSnapshot(c.id,v.lowerTime(st.watermarkNs),st.watermarkNs,inputs.getValue(c.id))
+                val snapshot=engine.visibleDisplaySnapshot(c.id,v.lowerTime(st.watermarkNs),st.watermarkNs,inputs.getValue(c.id))
                 val t1=stamp()
                 val frame=if(cursorPlanner)FramePlanner.planCursorInto(snapshot,st.watermarkNs,v,id,slot.buffers.getValue(c.id),slot.spanBuffers.getValue(c.id))
                 else if(fastPlanner)FramePlanner.planFastInto(snapshot,st.watermarkNs,v,id,slot.buffers.getValue(c.id),slot.spanBuffers.getValue(c.id))
