@@ -142,17 +142,22 @@ class RecordingsViewModel(app: Application) : AndroidViewModel(app) {
     /** Takes the recording first, then shuts the session down (S4). */
     fun stop(reason: String) {
         val r = recorder
-        session?.requestShutdown()
-        session = null; recorder = null
-        if (r == null) { phase = Phase.IDLE; return }
         try {
+            if (r == null) { phase = Phase.IDLE; return }
             unsaved = r.recording()
-            stopReason = reason
+            stopReason = reason + when (r.state) {
+                SessionRecorder.State.FULL -> " The recording is full: later samples are not in it."
+                SessionRecorder.State.FAILED -> " Recording failed before the end: later samples are not in it."
+                else -> ""
+            }
             message = ""
             phase = Phase.UNSAVED
         } catch (e: IllegalStateException) {
             message = "Nothing recorded yet."
             phase = Phase.IDLE
+        } finally {
+            session?.requestShutdown()
+            session = null; recorder = null
         }
     }
 
@@ -208,12 +213,13 @@ class RecordingsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun export(file: File, uri: Uri) {
+    fun export(name: String?, uri: Uri) {
         if (busy) return
         busy = true
         io.launch {
             try {
                 val slots = withContext(Dispatchers.IO) {
+                    val file = files.list().firstOrNull { it.name == name } ?: throw IOException("the recording is gone.")
                     val rec = files.load(file)
                     val n = rec.channels.sumOf { rec.counts(it.id).slots }
                     exportTo(getApplication<Application>(), files, file, uri)
@@ -306,9 +312,7 @@ class RecordingsActivity : ComponentActivity() {
         val name = exportName
         exportName = null
         if (uri == null) { vm.message = "Export cancelled."; return }
-        val file = vm.files.list().firstOrNull { it.name == name }
-        if (file == null) { vm.message = "Export failed: the recording file is gone."; return }
-        vm.export(file, uri)
+        vm.export(name, uri)
     }
 }
 
