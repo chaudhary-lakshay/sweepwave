@@ -110,7 +110,7 @@ Code 04070ed..488ca2a. Synthetic data only; no clinical meaning.
 
 - R2 compares the prepared analysis windows (samples, limits, metrics) bit for bit with and without a filter, and the refusal of a filtered snapshot. It does not run a model, so it is narrower than the words "EcgAnalysis results" above.
 - Reservation: 4,887,077 bytes per 1000 Hz channel (was 3,806,978); 15,007,599 for 3 and 58,991,292 for 12 channels (was 46,030,104). Limit 67,108,864.
-- The suite ran before the last change, one number for the text size of the band label in waveform-android. No JVM test covers that module; the change was built and checked on the tablet.
+- No JVM test covers waveform-android or the demo screens; they were built and checked on the tablet.
 
 ## Tablet (Mason MGQ300, Android 14, USB power, battery 100%)
 
