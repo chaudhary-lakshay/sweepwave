@@ -17,6 +17,7 @@ import dev.sweepwave.poc.time.RegularTimeline
 import dev.sweepwave.poc.time.SampleRate
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.math.PI
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
@@ -110,5 +111,34 @@ class QuickstartTest {
             val t = ppg.timeline.timeAt(i.toLong()) / 1_000_000_000.0
             assertEquals(0.5 + 0.5 * sin(2 * PI * t), ppgSnap.valueAt(i), 0.0)
         }
+    }
+
+    /** The README copies of the two marked blocks must not drift from the code. */
+    @Test fun readmeBlocksMatchCode() {
+        val root = File("..")
+        val readme = File(root, "README.md").readText()
+        val example = File(root, "demo-app/src/main/kotlin/dev/sweepwave/demo/ExampleActivity.kt").readText()
+        val own = File("src/test/kotlin/dev/sweepwave/poc/QuickstartTest.kt").readText()
+        assertBlock(readme, "// quickstart:start", "// quickstart:end", own)
+        assertBlock(readme, "// example:start", "// example:end", example)
+    }
+
+    /** Compares the marked block of source against the one in the README, line by line. */
+    private fun assertBlock(readme: String, start: String, end: String, source: String) {
+        val expected = markedLines(source, start, end)
+        val actual = markedLines(readme, start, end)
+        assertEquals("Block size for $start", expected.size, actual.size)
+        for (i in expected.indices) {
+            assertEquals("Line $i of the block starting at $start", expected[i], actual[i])
+        }
+    }
+
+    /** Lines between the markers, each trimmed, empty lines removed. */
+    private fun markedLines(text: String, start: String, end: String): List<String> {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val from = lines.indexOfFirst { it.contains(start) }
+        val to = lines.indexOfFirst { it.contains(end) }
+        check(from >= 0 && to > from) { "Markers $start / $end not found" }
+        return lines.subList(from, to + 1)
     }
 }
