@@ -1,8 +1,8 @@
 plugins { id 'org.jetbrains.kotlin.jvm' }
 kotlin { jvmToolchain(17) }
 dependencies { testImplementation 'junit:junit:4.13.2' }
-// The README test reads these two files.
-test { inputs.files(rootProject.file('README.md'), rootProject.file('demo-app/src/main/kotlin/dev/sweepwave/demo/ExampleActivity.kt')) }
+// The README test reads these files.
+test { inputs.files(rootProject.file('README.md'), rootProject.file('docs/recording.md'), rootProject.file('demo-app/src/main/kotlin/dev/sweepwave/demo/ExampleActivity.kt')) }
 test { testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat 'full' } }
 
 tasks.register('plannerMicrobench', JavaExec) {

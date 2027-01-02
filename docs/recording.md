@@ -53,7 +53,7 @@ channel,sequence,time_ns,value,quality
 0,0,0,-0.0,VALID
 0,1,2777777,,MISSING
 # end channel=0 slots=2 valid=1 invalid=0 saturated=0 warmup=0 missing=1
-# crc32=89abcdef
+# crc32=a0e3ffdf
 ```
 
 - F0. The rows are written channel by channel, each in time order; then one end line per channel; then the CRC. Lines end with a line feed.
@@ -102,27 +102,28 @@ Reading never allocates from a number in the file before the limit is checked. T
 
 # Results, 2 January 2027
 
-**Tests.** 543 tests, 0 failed, 7 skipped (the `ecg-native` tests without their desktop library); 48 of them are new. The 495 earlier tests are unchanged. The build with the optional AI option compiles.
+**Tests.** 545 tests, 0 failed, 7 skipped (the `ecg-native` tests without their desktop library); 50 of them are new. The 495 earlier tests are unchanged. The build with the optional AI option compiles.
 
-**Does a broken program fail the tests?** Seven faults were put into the code on purpose: no CRC check, end counts not compared, time not compared, restart not noticed, values changed slightly, a fault mark over a missing sample, no file limit. Six failed at once. The fault mark did not; a test was added and now fails with it too.
+**Does a broken program fail the tests?** Eight faults were put into the code on purpose: no size limit, no CRC check, end counts not compared, time not compared, restart not noticed, values changed slightly, a fault mark over a missing sample, no file limit. Six were caught by the first tests. The fault mark and the size limit got a test afterwards, which fails with the fault.
 
 **Tablet** (Mason MGQ300, benchmark app, no device setting changed):
 
-- T12, run four times, passed each time: 12 seconds of all sample states with a display filter, saved, read, replayed in real time and recorded again. Same samples, same file bytes. The export function wrote an identical copy to a private file. A cut file and a file with one changed byte were refused. About 264 KB; saving with read-back 196 to 208 ms, reading 70 ms, exporting 73 to 78 ms.
-- Three of the four runs stopped at the same slot and have the same CRC.
+- T12, run five times, passed each time: 12 seconds of all sample states with a display filter, saved, read, replayed in real time and recorded again. Same samples, same file bytes. The export function wrote an identical copy to a private file. A cut file and a file with one changed byte were refused. About 264 KB; saving with read-back 191 to 208 ms, reading about 70 ms, exporting 73 to 78 ms.
+- Runs that stopped at the same slot have the same CRC (three runs at one slot, two at another).
 - By hand through the screen: record, Back asks first, stop, save, replay to the end ("Replay counts equal the recording"), delete.
 - Rotation in the middle of a recording: it went on without a lost slot beyond the planned gaps. Home button: paused with its data and could be resumed.
 - The system's create-document screen was opened and left with Back: "Export cancelled."
 
-**APK (T13).** Default 9,269,122 bytes, sha256 `32e440e34fe8f607c48e6e21d36c178ad79e8e0f3cbd413d69a18c2fe6289bfc`. Benchmark 6,772,496 bytes, sha256 `a76fae3b0438d41616831c02df5932fd11502cd39873050cd0f3765da118ab30`. Neither contains a model, recording or data file. Permissions as before: only the app's own receiver permission that AndroidX adds.
+**APK (T13).** Default 9,269,425 bytes, sha256 `e9a2aebfe4514bf245e1b2ff6347b2457dbaee386b0fb7f2c6e3ab6e48d16420`. Benchmark 6,772,496 bytes, sha256 `bf301bd42dbd8054d4a6ee7b75f9d4f354c3757ae4a2889c75a7835b31270edc`. Neither contains a model, recording or data file. Permissions as before: only the app's own receiver permission that AndroidX adds.
 
-**Found in review and corrected before the commit.** A failed save threw the recording away. Discard left the session running. The read-back stream stayed open. An endless list of channels was not stopped.
+**Found in review and corrected.** The screen did not say when the recorder had failed or was full. A failed save threw the recording away. Discard left the session running. The read-back stream stayed open. An endless list of channels was not stopped.
 
 # Limits
 
 - A running recording is only in memory. If the app dies, it is lost.
 - No document was written through the system screen on the tablet, because that would put a file in the user's folders. The same export function was checked with a private file. Errors of other storage apps, and the deletion of an unfinished document, are not tested.
-- Full disk, and the largest file (1,000,000 slots), were not tried on the tablet. The limits are tested on the desktop.
+- Full disk, and the largest file (1,000,000 slots), were not tried on the tablet. On the desktop the largest recording with 1, 3 and 12 channels is written and read back, and the size and slot limits are tested.
+- The file does not say whether the run ended, was stopped, failed or was full. The recorder state and the screen say it.
 - There is no import screen. `Recording.read` can read any stream that an app opens itself.
 - Counters of late, duplicate and conflicting deliveries are not in the file. A late sample is a missing slot there.
 - The decimal text of a number can differ between Java versions. The value read back is the same; byte-identical files are only promised on the same runtime. Files were not exchanged between tablet and desktop.

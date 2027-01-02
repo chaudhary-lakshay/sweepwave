@@ -121,6 +121,11 @@ class QuickstartTest {
         val own = File("src/test/kotlin/dev/sweepwave/poc/QuickstartTest.kt").readText()
         assertBlock(readme, "// quickstart:start", "// quickstart:end", own)
         assertBlock(readme, "// example:start", "// example:end", example)
+        // The example file of both documents is a valid recording.
+        for (text in listOf(readme, File(root, "docs/recording.md").readText())) {
+            val file = markedLines(text, "# sweepwave-recording 1", "# crc32=").joinToString("\n", postfix = "\n")
+            assertEquals(1L, Recording.read(ByteArrayInputStream(file.toByteArray())).counts("ECG").missing)
+        }
     }
 
     /** Compares the marked block of source against the one in the README, line by line. */

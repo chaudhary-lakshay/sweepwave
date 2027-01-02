@@ -175,6 +175,8 @@ Threads and lifecycle:
 
 ## Record, save, replay, export
 
+This snippet is a sketch, not compiled by a test; the demo's `RecordingsActivity.kt` and `RecordingFiles.kt` are the working code.
+
 ```kotlin
 val recorder = SessionRecorder("run one")
 val session = ReplaySession(plan, recorder = recorder)
@@ -200,7 +202,7 @@ channel,sequence,time_ns,value,quality
 0,0,0,-0.0,VALID
 0,1,2777777,,MISSING
 # end channel=0 slots=2 valid=1 invalid=0 saturated=0 warmup=0 missing=1
-# crc32=89abcdef
+# crc32=a0e3ffdf
 ```
 
 What can go wrong:

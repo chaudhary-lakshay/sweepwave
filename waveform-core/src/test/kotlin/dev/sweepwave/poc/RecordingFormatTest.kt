@@ -498,6 +498,33 @@ class RecordingFormatTest {
         assertTrue("Stream gave ${s.bytes} bytes, the limit is near 31.9 MB", s.bytes <= 31_843_500L)
     }
 
+    @Test fun tooLargeBytesStopBeforeTheSlotLimit() {
+        // About 1,930 bytes a row: 64 MiB are full after some 35,000 rows.
+        val s = EndlessRows("0." + "0".repeat(1_900) + "1")
+        expectRead(s, RecordingError.TOO_LARGE)
+        assertTrue("Stream gave ${s.bytes} bytes", s.bytes <= 64L * 1024 * 1024 + 64 * 1024)
+    }
+
+    @Test fun theLargestRecordingCanBeWrittenAndReadBack() {
+        for (channels in listOf(1, 3, 12)) {
+            val each = RecordingBuilder.MAX_SLOTS / channels
+            val b = RecordingBuilder((0 until channels).map {
+                RegularChannel("c$it", SignalKind.ECG, "mV", RegularTimeline(SampleRate(1000), 0, 1)) })
+            // The longest decimal text and the longest quality name.
+            for (c in 0 until channels) for (i in 0 until each)
+                b.append("c$c", i * 1_000_000L, -1.2345678901234567E-300, SampleQuality.SATURATED)
+            val rec = b.build()
+            val f = java.io.File.createTempFile("largest", ".csv")
+            try {
+                f.outputStream().buffered().use { rec.writeTo(it) }
+                assertTrue("File has ${f.length()} bytes", f.length() <= Recording.MAX_BYTES)
+                val back = f.inputStream().use { Recording.read(it) }
+                assertTrue(back.sameAs(rec))
+                assertEquals(channels, back.plan().channels.size)
+            } finally { f.delete() }
+        }
+    }
+
     @Test fun tooLargeEndlessGarbage() {
         // The header line and a line feed first, then 'x' without end.
         val header = "# sweepwave-recording 1\n".toByteArray(Charsets.US_ASCII)
@@ -535,7 +562,7 @@ class RecordingFormatTest {
     }
 
     /** A never-ending stream of valid rows for one channel at 1000 Hz from 0, counting bytes given. */
-    private class EndlessRows : InputStream() {
+    private class EndlessRows(private val value: String = "1.0") : InputStream() {
         var bytes = 0L
             private set
         private var lineNo = 0L
@@ -549,7 +576,7 @@ class RecordingFormatTest {
                 2L -> "# channel=0 id=ECG kind=ECG unit=mV rate=1000/1 first_time_ns=0\n".toByteArray()
                 3L -> "channel,sequence,time_ns,value,quality\n".toByteArray()
                 // Channel 0 for every row, the sequence counting from 0.
-                else -> { val n = lineNo - 4; "0,$n,${n * 1_000_000L},1.0,VALID\n".toByteArray() }
+                else -> { val n = lineNo - 4; "0,$n,${n * 1_000_000L},$value,VALID\n".toByteArray() }
             }
         }
         override fun read(): Int {
