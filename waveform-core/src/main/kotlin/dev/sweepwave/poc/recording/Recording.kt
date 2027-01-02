@@ -112,8 +112,6 @@ class RecordingBuilder(channels: List<RegularChannel>, val note: String = "") {
         total++
     }
 
-    internal fun nextSequence(channel: Int): Long = seq[channel]
-
     /** A copy; the builder stays usable. */
     fun build(): Recording {
         for (i in this.channels.indices)

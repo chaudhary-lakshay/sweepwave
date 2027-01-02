@@ -20,6 +20,7 @@ import dev.sweepwave.poc.session.Outcome
 import dev.sweepwave.poc.session.ReplaySession
 import dev.sweepwave.poc.signal.FilterStage
 import dev.sweepwave.poc.signal.Response
+import dev.sweepwave.poc.source.EventOracle
 import dev.sweepwave.poc.source.Fault
 import dev.sweepwave.poc.source.FaultKind
 import dev.sweepwave.poc.source.GeneratedSample
@@ -560,5 +561,14 @@ class SessionRecorderTest {
         assertEquals(10L, c.missing)
         assertEquals(2871L, c.valid)
         assertEquals(2881L, c.slots)
+    }
+
+    @Test fun aFaultNeverTurnsAMissingSourceSampleIntoAnotherQuality() {
+        val plan = ReplayPlan(listOf(RegularChannel("ECG", SignalKind.ECG, null, RegularTimeline(SampleRate(100), 0, 20))))
+        val source = SampleSource { ch, seq -> GeneratedSample(seq, ch.timeline.timeAt(seq), Double.NaN, SampleQuality.MISSING) }
+        for (kind in listOf(FaultKind.INVALID, FaultKind.SATURATED, FaultKind.WARMUP)) {
+            val event = EventOracle(plan, listOf(Fault("ECG", 0, kind))).peek()!!
+            assertEquals(SampleQuality.MISSING, event.sampleAt(0, source).quality)
+        }
     }
 }
