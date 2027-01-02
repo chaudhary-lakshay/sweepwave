@@ -1,6 +1,8 @@
 # ECG window check: audit of filters and gaps, and a bounded experiment
 
-Status: audit, description and protocol. Written and committed before any candidate was run on set A, E1, E2 or the synthetic challenges. Results are added later in their own section; no rule, grid or limit changes afterwards.
+Status: finished. The sections up to "Results" were committed before any candidate was run on set A, E1, E2 or the synthetic challenges; no rule, grid or limit changed afterwards.
+
+**Outcome: R (accept windows with two kinds of beats) fails its choice rule and is dropped. H (refuse repeated values) passes all its limits and is recommended for a later test on new records. Both are off. The app keeps the present check.**
 
 Offline research only. No app, Kotlin, device, screen or default changes. No training, no download. Not for diagnosis.
 
@@ -169,3 +171,122 @@ The failing value rests on 83 kept windows (46 false events, against 94 in 177 w
 **H: h = 100 ms.** No window of D or A is newly refused at any h (the longest run of equal samples in D is 39 ms). H goes on to E1, E2 and the challenges.
 
 The first run of the choice was void: the scorer read the INCART beat times in the wrong unit, so D had no beats. The reviewer's recount found it. It was corrected before the run above; no rule changed.
+
+## H on E1 and E2
+
+H passes H1 and H2. All of it is exploratory.
+
+| | Limit | Result |
+|---|---|---|
+| H1 newly refused, E1 | 0.5% | 3 of 4186 windows (0.07%) |
+| H1 newly refused, E2 | 0.5% | 0 of 5382 |
+| H1 worst record | 2% | 1.0% (I16, 3 windows) |
+| H1 newly kept | 0 | 0 |
+| H2 repeated values of 0.25 s and longer | 95% refused | 694 of 694 at each of five lengths |
+
+Scored windows and full coverage, original against H:
+
+| Set | Kept | Sensitivity, V, PPV in kept windows | False per hour | Found, all | Found, V |
+|---|---|---|---|---|---|
+| E1 | 3165, 3162 | 0.9967, 0.930, 0.9944, both | 27.3, both | 0.7465, 0.7462 | 0.562, both |
+| E2 | 4126, both | 0.9995, 0.998, 0.9971, both | 14.1, both | 0.7411, both | 0.685, both |
+
+So H does not improve coverage and was not meant to. About a quarter of all beats still lies in refused windows.
+
+Limits of H:
+
+- It sees exactly equal values only. A held value with the smallest noise on it passes.
+- The margin to real signals is small: runs of equal samples reach 121 ms in E1 (I16), 51 ms in E2, 39 ms in D and 25 ms in A. A recorder with coarser steps or a strong smoothing filter will have longer ones. h must be checked for each recorder.
+- It has not been tested on a real dropout. None of the records used has one.
+
+## Synthetic challenges
+
+694 base windows kept by the original. Windows still kept after the artifact was added; false events per hour and missed beats in those, for the original. H changes only the rows marked.
+
+| Artifact | Kept by the original | False per hour | Missed | Kept by H |
+|---|---|---|---|---|
+| declared gap, 1 sample to 3 s | 0 | | | 0 |
+| value repeated 0.1 s | 687 | 23 | 0.9% | **0** |
+| 0.25 s | 688 | 42 | 2.8% | **0** |
+| 0.5 s | 679 | 34 | 5.6% | **0** |
+| 1 s | 667 | 49 | 12.2% | **0** |
+| 2 s | 585 | 41 | 28.1% | **0** |
+| 3 s | 0 | | | 0 |
+| zeros 0.1 s (97 ms) | 219 | 90 | 0.8% | 218 |
+| zeros 0.5, 1, 2 s | 202, 176, 175 | 217, 228, 199 | 4.1, 10.1, 25.8% | **0** |
+| zeros 3 s | 0 | | | 0 |
+| clipped at 0.95, 0.8, 0.5 | 686, 541, 259 | 19, 24, 25 | 0.3, 0.2, 0.1% | same |
+| clipped at 0.5, last digit noisy | 572 | 18 | 0.1% | same |
+| baseline 1, 3, 5 mV | 674, 0, 0 | 19 | 0.3% | same |
+| step 1, 3 mV | 641, 0 | 152 | 0.4% | same |
+| 50 Hz 0.05, 0.1, 0.2, 0.5 mV | 673, 544, 121, 1 | 19, 13, 5, 0 | 0.3% at most | same |
+| 60 Hz 0.1, 0.5 mV | 496, 0 | 13 | 0.3% | same |
+| three pops 1, 3 mV | 610, 447 | 235, 553 | 0.4, 3.8% | same |
+| motion burst 0.5, 1 mV | 346, 68 | 35, 62 | 0.4, 0.2% | same |
+
+What this shows about the present check:
+
+1. **Undeclared gaps are its largest hole.** With 2 s of a repeated value, 84% of the windows are kept and 28% of their beats are missed. To a reader that looks like a pause in the heart rhythm.
+2. **Electrode pops pass**, also at 3 mV (64% kept), with up to 553 false events per hour. No candidate here addresses that.
+3. **Clipping passes** when it is short or when the last digit is noisy (82% kept at half height). Beats are still found, but the height and shape of the QRS are wrong.
+4. Declared gaps, 3 mV baseline movement and strong mains are refused.
+
+## Cost of a declared gap
+
+From the window timing alone (simulation, 20,000 random positions): one missing sample refuses 1 or 2 windows, 10.0 s of owned time on average. 0.1 s costs 10.1 s, 1 s costs 11.0 s, 3 s costs 13.0 s, 10 s costs 20.0 s. This time is marked as not analysed. A recorder that loses one sample every 10 s would have almost no analysed time. Shorter windows or a rule for very short gaps would need their own protocol; filling gaps is not an option here.
+
+## Distortion
+
+The Python copy of DisplayFilter equals the Kotlin class in all 12 cases (257, 360, 500 Hz; four stage sets; two gaps; difference 0). Values at 360 Hz; 257 and 500 Hz differ by at most 0.25% in peak and 0.4 ms in time.
+
+| Path | Beat | Peak | Peak shift | Width | ST level |
+|---|---|---|---|---|---|
+| High-pass 0.5 Hz | narrow | -5.4% | -0.6 ms | -0.8 ms | -0.06 mV |
+| | wide | -16.3% | -6.6 ms | -11.8 ms | **-0.42 mV** |
+| | raised ST (0.2 mV) | -4.7% | -0.6 ms | -0.8 ms | **-0.11 mV** |
+| Notch 50 Hz | all | 0.0% | 0.1 ms | 0.0 ms | 0.00 mV |
+| Low-pass 40 Hz | narrow | -1.4% | 5.8 ms | 0.5 ms | 0.00 mV |
+| | wide | 0.0% | 5.5 ms | 0.0 ms | 0.01 mV |
+| All three | narrow | -6.9% | 5.3 ms | -0.3 ms | -0.06 mV |
+| | wide | -16.3% | -1.0 ms | -11.8 ms | **-0.42 mV** |
+| | raised ST (0.2 mV) | -6.2% | 5.3 ms | -0.2 ms | **-0.11 mV** |
+| Analysis path (resampling to 500 Hz) | all | 0.0% | 0.0 ms | 0.0 ms | 0.00 mV |
+
+ST level is measured against the value 0.15 s before the peak.
+
+- The 0.5 Hz display high-pass is not fit for reading ST or wide beats: it halves a raised ST segment and makes a wide beat look followed by a deep depression. It is used only on the synthetic Filters screen. It must not reach analysis, and a later ECG screen that uses it must say so.
+- **Restart after a gap:** if the signal returns in the middle of a QRS, the high-pass is wrong by up to 1.0 mV and needs 1.4 s to come within 0.05 mV. If it returns between beats, 0.1 mV and 0.4 s at most. These values are marked VALID; WARMUP was never set in the 12 cases. Notch and low-pass: 0.12 mV at most, for one sample.
+- H and R change no sample, so they add no distortion.
+
+## Decisions
+
+1. The app and the original check stay as they are. Nothing was adopted.
+2. R is dropped under this protocol.
+3. H goes, unchanged, to a later test on records that were not seen and that contain real dropouts.
+4. Before a real recorder is used: lost samples must arrive as MISSING, never as a repeated value or 0. That is the better fix for weak point 1; H is only a second line.
+5. Open, with no candidate: electrode pops, short or noisy clipping, WARMUP after a restart, a "no samples" band for INVALID and SATURATED, one meaning for the invalid marker (MISSING in one loader, INVALID in another).
+
+## Limitations
+
+- All records were seen; every number is exploratory.
+- There is no expert label of signal quality. The noisy label covers added electrode motion noise only.
+- The challenges are simple models of artifacts, on one lead at 257 Hz, in windows the original already keeps.
+- Nothing was measured on a device, and no Kotlin code was changed.
+
+## Checks and attribution
+
+- The reviewer's own programs give the same rows for D (4,776 windows), the same choice, and the same counts in all 34 challenge cells. The Python check equals the verified port in 6,143 windows.
+- A second run gave identical files for E1, E2, the challenges, the limits and the distortion.
+- Qwen 4 35B (Andorra) wrote gate_lab.py, gate_challenge.py and gate_lab_score.py with their tests, in three briefs with two retries each, and one correction brief with one retry. The reviewer wrote this document, the briefs, and the separate check programs, and edited none of the Qwen files.
+- Faults found in review and corrected before the results above: edge samples counted twice in the resampler, a wrong rate in the distortion rows, a comparison of unmixed with 6 dB values in Q6, the time unit of the INCART beats, and empty values for gap cells.
+
+SHA-256 of the result files (not in Git):
+
+| File | SHA-256 |
+|---|---|
+| choice.json | 886ab9424097a70299257360bf57008324ef076e7244a89a4eb2f625afd6566b |
+| limits.json | 3d8103633704ae2e930a56a136153353c57487b3e9ee85028ea47c50d51b70f0 |
+| ch.json | 5ef0536fb7021b8ecfd6614dc85423e6ea74dc511d6b814aaaf2fbf6f7aea406 |
+| distort.json | 36a4005d4031b53ae4b1370dcd45eccff0b73c571003353bb3cc2fffa69e3967 |
+| e1_none.json | 8abf151a33128c2437d63c1003866c54d071e85e8a1fb2b1873cc809e94848a0 |
+| e2_none.json | ca5d0f6bf42bbb8a7cf3357c82f594fe05404791aaf6c63d49243b615e4ee890 |
