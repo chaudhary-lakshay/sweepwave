@@ -24,6 +24,7 @@ import dev.sweepwave.android.TraceStyle
 import dev.sweepwave.android.WaveformSurface
 import dev.sweepwave.poc.api.*
 import dev.sweepwave.poc.engine.EngineState
+import dev.sweepwave.poc.geometry.ViewMode
 import dev.sweepwave.poc.session.*
 import dev.sweepwave.poc.signal.FilterProfile
 import dev.sweepwave.poc.signal.FilterStage
@@ -54,10 +55,35 @@ private fun timing(values: LongArray): String {
     return "p50 " + at(50) + "   p95 " + at(95) + "   max " + num(sorted[sorted.size - 1]) + " ms"
 }
 
+/** Updates per second: (count-1) frames over their time span, one decimal. */
+private fun ratePerSecond(endNs: LongArray, count: Int): String {
+    if(count<2) return "Unavailable"
+    val span=endNs[count-1]-endNs[0]
+    if(span<=0) return "Unavailable"
+    return "%.1f".format(Locale.US,(count - 1) * 1e9 / span)
+}
+
+/** Total RenderThread CPU time in ms; null on any problem or when the task is gone. */
+private fun renderCpuMs(): Long? = try {
+    var ticks=0L
+    var found=false
+    val tasks=java.io.File("/proc/self/task").listFiles()
+    if(tasks!=null) for(task in tasks) {
+        if(java.io.File(task,"comm").readText().trim()!="RenderThread") continue
+        // After the last ')': index 0 is the state letter, 11 and 12 are utime and stime.
+        val fields=java.io.File(task,"stat").readText().substringAfterLast(')').trim().split(" ")
+        ticks+=fields[11].toLong()+fields[12].toLong()
+        found=true
+    }
+    if(!found) null
+    else ticks*1000/android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK)
+} catch(e: Exception) { null }
+
 private class Trial(
     val workload: Int, val seconds: Int, val smooth: Boolean,
-    val filterOn: Boolean, val allStates: Boolean, val pssBeforeKb: Long
+    val filterOn: Boolean, val signal: Int, val scroll: Boolean, val pssBeforeKb: Long
 ) {
+    val allStates=signal==1
     private fun channel(name:String, kind:SignalKind, hz:Long) = RegularChannel(
         name, kind, if(kind == SignalKind.ECG) "mV" else "a.u.",
         RegularTimeline(SampleRate(hz),0,hz*seconds+1))
@@ -86,14 +112,16 @@ private class Trial(
         }
     }
     val style = if(smooth) TraceStyle.PAIRED_AA else TraceStyle.LOSSLESS_HAIRLINE
-    val session = ReplaySession(plan,MonotonicClock { SystemClock.elapsedRealtimeNanos() },17,faults)
+    val session = ReplaySession(plan,MonotonicClock { SystemClock.elapsedRealtimeNanos() },17,faults,
+        artifacts=if(signal==2) ReplayScenario.INTERFERENCE.artifacts else null)
     val started = SystemClock.elapsedRealtime()
     val title = ((when(workload) {
         1 -> "12 ECG × 1,000 Hz"
         2 -> "12 channels, 50 to 1,000 Hz"
         else -> "ECG 360 • Pleth 125 • Resp 50 Hz"
-    }) + " / $seconds s / " + if(smooth) "Smooth" else "Hairline") +
-        (if(filterOn) " / filter on" else "") + (if(allStates) " / all states" else "")
+    }) + " / $seconds s / " + (if(smooth) "Smooth" else "Hairline") + (if(scroll) " / scroll" else "")) +
+        (if(filterOn) " / filter on" else "") + (if(allStates) " / all states" else "") +
+        (if(signal==2) " / drift + mains" else "")
     // Count unique 100 ms replay positions, including the sample at time zero.
     private val ages = LongArray(seconds*10+1) { -1L }
     // Frame work from onFrameWork: end and work time of each posted frame; extra frames counted only.
@@ -101,6 +129,8 @@ private class Trial(
     private val frameEndNs = LongArray(frameCap)
     private val frameWorkNs = LongArray(frameCap)
     private var frameCount = 0
+    // RenderThread CPU when the first counted frame is stored, for the per-update line.
+    private var renderStartMs: Long? = null
     @Volatile var maxLagNs = 0L
     @Synchronized fun posted(time:Long,age:Long) {
         if(time !in 0..plan.recordEndNs || time % 100_000_000L != 0L) return
@@ -111,6 +141,7 @@ private class Trial(
         // Ignore frames before the first visible sample: the 500 ms start delay
         // before it would otherwise give a wrong long gap.
         if(count()==0) return
+        if(frameCount==0) renderStartMs=renderCpuMs()
         frameCount++
         if(frameCount<=frameCap) {
             frameEndNs[frameCount-1]=endNs
@@ -119,7 +150,7 @@ private class Trial(
     }
     @Synchronized fun count() = ages.count { it>=0 }
     @Synchronized fun finalPosted() = ages.last()>=0
-    @Synchronized fun report(reason:String,pssAfterKb:Long):String {
+    @Synchronized fun report(reason:String,pssAfterKb:Long,renderEndMs:Long?):String {
         val st=session.status()
         val complete=st.state==EngineState.ENDED && st.watermarkNs==plan.recordEndNs &&
             st.frontierNs==plan.endCutoffNs && st.error==null
@@ -141,11 +172,16 @@ private class Trial(
         val stored=frameCount.coerceAtMost(frameCap)
         val gaps=LongArray((stored-1).coerceAtLeast(0)) { frameEndNs[it+1]-frameEndNs[it] }
         val work=frameWorkNs.copyOf(stored)
-        val ups=if(frameCount<2 || stored<2) "Unavailable" else {
-            val span=frameEndNs[stored-1]-frameEndNs[0]
-            if(span<=0) "Unavailable"
-            else "%.1f".format(Locale.US,(stored - 1) * 1e9 / span)
-        }
+        val ups=ratePerSecond(frameEndNs,stored)
+        // Stored frames whose end is at or after the 6 s window filled.
+        val full=(0 until stored).filter { frameEndNs[it]>=frameEndNs[0]+6_000_000_000L }
+        val fullWindow=if(full.size<2) "Unavailable" else
+            ratePerSecond(LongArray(full.size) { frameEndNs[full[it]] }, full.size) + " updates/s, drawing " +
+            timing(LongArray(full.size) { frameWorkNs[full[it]] })
+        val s=renderStartMs
+        val e=renderEndMs
+        val renderLine=if(s==null || e==null || frameCount<2) "Unavailable"
+            else "%.1f ms".format(Locale.US,(e-s).toDouble()/(frameCount-1))
         return buildString {
             appendLine(reason + "  •  " + Build.MODEL + " / Android " + Build.VERSION.RELEASE)
             appendLine(title)
@@ -170,6 +206,8 @@ private class Trial(
             appendLine("Updates per second   $ups")
             appendLine("Time between updates   " + timing(gaps))
             appendLine("Drawing time per update   " + timing(work))
+            appendLine("From 6 s on (window full)   " + fullWindow)
+            appendLine("Render thread CPU per update   " + renderLine)
             appendLine("Largest replay lag   " + ms(maxLagNs))
             appendLine("Memory (PSS)   " + "before %.1f MB, after %.1f MB".format(Locale.US,
                 pssBeforeKb/1024.0,pssAfterKb/1024.0))
@@ -189,7 +227,7 @@ class StressActivity : ComponentActivity() {
         val t=running ?: return
         // PSS before the session is shut down, as the task asks.
         val pssAfter=Debug.getPss()
-        val text=t.report(reason,pssAfter)
+        val text=t.report(reason,pssAfter,renderCpuMs())
         running=null
         t.session.requestShutdown()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -217,7 +255,8 @@ class StressActivity : ComponentActivity() {
                 var smooth by remember { mutableStateOf(false) }
                 var seconds by remember { mutableIntStateOf(15) }
                 var filterOn by remember { mutableStateOf(false) }
-                var allStates by remember { mutableStateOf(false) }
+                var signal by remember { mutableIntStateOf(0) }
+                var scroll by remember { mutableStateOf(false) }
                 val t=running
                 val report=result
                 BackHandler(t!=null || report!=null) {
@@ -259,7 +298,9 @@ class StressActivity : ComponentActivity() {
                             if (constraints.maxHeight < (rows+1)*gap + rows*17 || constraints.maxWidth < 2*gap+20) {
                                 LaunchedEffect(t) { end("Plot too small. Try portrait or fewer channels.") }
                             } else {
-                                AndroidView(factory={ WaveformSurface(it,t.session,t.style,false,t::posted,t::frameWork) },
+                                AndroidView(factory={ WaveformSurface(it,t.session,t.style,false,t::posted,t::frameWork).apply {
+                                    if(t.scroll) setMode(ViewMode.SCROLL)
+                                } },
                                     modifier=Modifier.fillMaxSize())
                             }
                         }
@@ -276,7 +317,8 @@ class StressActivity : ComponentActivity() {
                                 Text("A posted update is a frame sent to Android. This does not measure when the screen displayed it. " +
                                     "Updates per second is the rate of new waveform frames (the replay makes 10 per second). " +
                                     "It is not the refresh rate of the screen. " +
-                                    "Drawing time covers locking, drawing and posting on the worker thread.",color=muted)
+                                    "Drawing time covers locking, drawing and posting on the worker thread. " +
+                                    "Android finishes the picture later on its render thread; the render thread CPU time shows that work and includes the app's own buttons and text.",color=muted)
                                 Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                                     Button(onClick={result=null}) { Text("New test") }
                                     OutlinedButton(onClick={clipboard.setText(AnnotatedString(report))}) { Text("Copy results") }
@@ -292,17 +334,19 @@ class StressActivity : ComponentActivity() {
                                 },color=muted)
                                 Text("Stroke",color=mint)
                                 Choice(listOf("Hairline","Smooth"),if(smooth) 1 else 0){smooth=it==1}
+                                Text("View",color=mint)
+                                Choice(listOf("Sweep","Scroll"),if(scroll) 1 else 0){scroll=it==1}
                                 Text("Duration",color=mint)
                                 Choice(listOf("15 s","30 s","60 s"),listOf(15,30,60).indexOf(seconds)){seconds=listOf(15,30,60)[it]}
                                 Text("Display filter",color=mint)
                                 Choice(listOf("Filter off","Filter on"),if(filterOn) 1 else 0){filterOn=it==1}
                                 Text("Signal",color=mint)
-                                Choice(listOf("No faults","All states"),if(allStates) 1 else 0){allStates=it==1}
+                                Choice(listOf("No faults","All states","Drift + mains"),signal){signal=it}
                                 Text("Keep the app open and hold the device in one orientation. Leaving the screen interrupts the test.",color=muted)
                                 Button(onClick={
                                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                                     // PSS before the session is made.
-                                    running=Trial(workload,seconds,smooth,filterOn,allStates,Debug.getPss())
+                                    running=Trial(workload,seconds,smooth,filterOn,signal,scroll,Debug.getPss())
                                 },modifier=Modifier.fillMaxWidth()) { Text("Start test") }
                                 if(prefs.contains("last")) TextButton(onClick={result=prefs.getString("last",null)}) { Text("Last result") }
                             }
