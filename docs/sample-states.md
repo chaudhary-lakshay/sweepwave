@@ -99,3 +99,73 @@ Same day, same tablet, default build without ECG files. Baseline APK 6cec12b, th
 | D6 | 12 mixed channels with faults and filter, 30 s | samples match the expected counts; numbers reported, no limit |
 
 No log is cleared, no setting changed, no other app touched. Without an eligible device the check is reported as not done.
+
+# Results (2 January 2027)
+
+Code 04070ed..488ca2a. Synthetic data only; no clinical meaning.
+
+## JVM
+
+476 tests, 0 failures, 7 skipped (the same optional native and data tests as before): waveform-core 285, ecg-native 191. The Python tools are unchanged, 567 tests pass. S1 to S6, F1 to F7, R1, R3, R4, M1 and G1 pass. Of the existing tests only the three reservation numbers in CoreTest changed.
+
+- R2 compares the prepared analysis windows (samples, limits, metrics) bit for bit with and without a filter, and the refusal of a filtered snapshot. It does not run a model, so it is narrower than the words "EcgAnalysis results" above.
+- Reservation: 4,887,077 bytes per 1000 Hz channel (was 3,806,978); 15,007,599 for 3 and 58,991,292 for 12 channels (was 46,030,104). Limit 67,108,864.
+- The suite ran before the last change, one number for the text size of the band label in waveform-android. No JVM test covers that module; the change was built and checked on the tablet.
+
+## Tablet (Mason MGQ300, Android 14, USB power, battery 100%)
+
+Baseline APK 6cec12b, sha256 7ff572df...b18af. Final APK 488ca2a, sha256 c6bc64132a8423890ccf9cca9ced1d15904c4ace818665fbb2f0f46402e08cf4, no ECG or model files. Smooth, 15 s, 3 runs each.
+
+| | 3 channels, baseline | 3 channels, final | 12 x 1000 Hz, baseline | 12 x 1000 Hz, final |
+|---|---|---|---|---|
+| samples accounted for, each run | 8,028 of 8,028 | 8,028 of 8,028 | 180,012 of 180,012 | 180,012 of 180,012 |
+| updates missed, 3 runs | 0 of 453 | 0 of 453 | 264 of 453 | 265 of 453 |
+| delay p95, ms | 22.0 / 21.2 / 20.8 | 20.7 / 20.8 / 20.9 | 442.6 / 440.5 / 442.7 | 472.1 / 474.8 / 463.5 |
+| updates per second | not measured | 10.0 | not measured | 3.9 |
+| time between updates p50 / p95 / max, ms | not measured | 104 / 110 / 131 | not measured | 304 / 389 / 446 |
+| drawing time p50 / p95 / max, ms | not measured | 2.9 / 4.2 / 9.4 | not measured | 267 / 364 / 421 |
+| memory PSS after, MB | not measured | 96 to 100 | not measured | 159 to 161 |
+
+Where three runs gave different values, the last three rows show the largest (time and drawing) or the range (memory).
+
+| Mixed load, 12 channels from 50 to 1000 Hz, filter on, all states, 30 s | |
+|---|---|
+| samples | 114,159 valid of 136,062; 16,395 invalid and 5,508 missing, as planned |
+| updates | 217 of 301 posted, 7.1 per second |
+| time between updates p50 / p95 / max | 153 / 176 / 181 ms |
+| drawing time p50 / p95 / max | 128 / 151 / 155 ms |
+| delay p95, largest replay lag | 239 ms, 109 ms |
+| memory PSS before, after | 116, 123 MB |
+
+| Id | Result |
+|---|---|
+| D1 | pass |
+| D2 | pass: 0 (limit 2) and 265 (limit 266) |
+| D3 | pass: median 20.8 ms (limit 26.2) and 472.1 ms (limit 531.1). With 12 channels the delay is 7% longer than the baseline in all runs |
+| D4 | pass, screenshots: all four states labelled, a gap across the sweep seam, settling band after gaps |
+| D5 | pass: Pause, Resume, Stop, Start, Restart, sweep and scroll, filter change while paused and running, scenario changes, Stop in a stress run; no crash recorded for the app |
+| D6 | pass |
+
+D1 to D3, D6 and the labelled state, filter and seam pictures come from the final APK. The start, stop and pause checks ran on the build before ff68259, which differs only in drawing (axis range of the filtered pleth, label size).
+
+12 channels of 1000 Hz did not keep up with 10 updates per second before this work and do not now: about six of ten updates are skipped. No sample is lost. Drawing takes the time.
+
+## Found on the tablet and corrected
+
+- With the high-pass filter the pleth is centred on zero and the fixed axis cut its lower half off. Its range is now -0.6 to 0.6 in that case, same scale.
+- The word SATURATED did not fit into a 0.6 s band. The label is a little smaller now.
+
+## Limits and open points
+
+- The traces have fixed axis ranges. A value outside is cut at the edge without a mark, for example a filtered pleth peak during strong drift.
+- A band that is too narrow for its word has only its colour and the legend; the seam can split a band into two narrow parts.
+- SETTLING from the source and from the filter share one label. Where no line is drawn under it, the source had not settled.
+- With the 0.05 Hz high-pass respiration needs 20.7 s to settle, so with gaps every 3.6 s it never leaves SETTLING. This is the rule, not a fault.
+- The settling rule is for the decay of the filter, 1% of the input range in the tested signals. It says nothing about the shape of a filtered ECG, which a 0.5 Hz high-pass changes also after settling.
+- The Filters screen shows settling values without a band; it only gives the number.
+- Rotation was not tested on the tablet, because that would change a device setting. No long run, no battery or thermal test, no measurement of when the panel shows a frame, and only one device.
+- SATURATED comes from the source or the scenario. The SDK does not detect saturation in values.
+
+## Who did what
+
+Qwen 4 35B (Andorra) wrote the code and tests in tasks s1, s1r1, s2, s2r1, s3, s4, s5a, s345r1, s345r2, s5b, s6, s56r1, s56r2 and s7. Opus wrote this contract, the briefs and this report, reviewed and ran everything, and made small direct edits: one line in FilterSettlingTest, two removed `true` lines in DisplayTraceTest so that it really waits for the right frame, and in WaveformView the label colour (2 lines), the order of 2 lines and the label size.
