@@ -285,7 +285,7 @@ private fun Trace(label: String, samples: List<GeneratedSample>, ink: Color,
     val clipCount = samples.count { it.quality == SampleQuality.VALID && it.value.isFinite() &&
         (it.value > 1.5 || it.value < -1.0) }
     if (calibration == null) {
-        Canvas(Modifier.fillMaxWidth().height(132.dp).background(Color(0xFF07121B))) {
+        Canvas(Modifier.fillMaxWidth().height(132.dp).clipToBounds().background(Color(0xFF07121B))) {
             val grid = Color(0xFF263747)
             for (i in 1..11) {
                 val x = size.width*i/12

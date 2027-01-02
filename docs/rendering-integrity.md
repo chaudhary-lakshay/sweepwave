@@ -1,6 +1,6 @@
 # Rendering integrity: false gaps, clipping marks, noisy dense traces
 
-Status: **protocol frozen before any candidate was built** (baseline 45e4d11). [Results](#results-2027-01-02) are at the end; no limit was changed afterwards.
+Status: **protocol frozen before any candidate was measured** (baseline 45e4d11). [Results](#results-2027-01-02) are at the end; no limit was changed afterwards.
 
 Synthetic signals on one tablet (Mason, Android 14, 1200 x 1920, 266 dpi). Nothing here supports diagnosis or monitoring.
 
@@ -27,10 +27,10 @@ The dense stress screen sometimes showed about 95 empty columns in one trace alt
 | Lab: 360, 125 and 50 Hz, every sample, sweep and scroll, plain and with interference, 60 frames each | 3,050 to 3,210 | 0 |
 | Filters picture: ECG, Pleth, Resp, with and without interference | one path | 0 |
 
-Taking the failing scene apart (3 repetitions each, always the same lines): colours, clipping, the erase rectangle, smoothing and calls of at most 512 lines make no difference. Without the per-row move of the canvas, or with flat lines, no line is lost.
+Taking the failing scene apart (corrected on 2027-01-02, each case alone in 3 fresh processes, always the same lines): colours, clipping, the erase rectangle and calls of at most 512 lines make no difference. Without smoothing the hole of about 500 pieces does not appear; only scattered short pieces are missing there, which was not examined further. Without the per-row move of the canvas, or with flat lines, no line is lost. When all cases ran in one process, smoothed cases after the unsmoothed one lost nothing, so the loss also depends on what was drawn before.
 
 - **Established:** the loss is in Android's hardware drawing of very many wide line pieces on this tablet. It is the same pieces every time, and the first missing one is near the 15,872nd line drawn in the scenes with all rows.
-- **Not established:** why. Holes of about 512 pieces fit the group size of 512 quads in the public source of Skia, but the loss is the same without smoothing, where that source uses larger groups. Skia, the GPU driver or something between them is not separated. The exact number of lines at which it starts is not known: between 25,850 and 34,200 in these scenes.
+- **Not established:** why. Holes of about 512 pieces that appear only with smoothing fit the group size of 512 smoothed quads in the public source of Skia. That is a hint, not proof. Skia, the GPU driver or something between them is not separated. The exact number of lines at which it starts is not known: between 25,850 and 34,200 in these scenes.
 - **Lab and Filters at their real load are not affected.** 18 of 18 Lab screenshots (sweep and scroll; normal, all states, saturated, interference) have no empty column except the erase band and 1 to 4 columns next to a state band, where the line ends at the last valid sample and the band starts at the next slot. That is right.
 - **A different misleading picture does exist there:** a trace that leaves the axis range is cut at the edge without any mark. The pleth peaks with drift and high-pass do this in the Lab.
 
@@ -96,13 +96,13 @@ Only with the app's own requested orientation behind a benchmark option. The tab
 | A, reduced line in the Lab | **not adopted**: fails R5 |
 | B, clipping mark | adopted |
 | C, settling band in Filters | adopted |
-| D, two hairlines for noisy dense traces | **not adopted**: fails R5 and costs more. S7 stays a stated limit |
+| D, two hairlines for noisy dense traces | **not adopted**: fails R5. S7 stays a stated limit |
 
 **Real sizes.** The Lab and Filters cases of the hardware probe were repeated at the plot sizes of the tablet (Lab 1,134 x 292, 279, and 283, 270 after the new legend line; Filters 1,147 x 219): 960 Lab frames and 120 Filters drawings, 0 holes.
 
 **A.** In software drawing at 1,134 x 292 and 279, 705,672 columns: 108 differ by more than one row (at most 2; ECG 92, Pleth 16, Resp 0) and 6 have ink on one side only. The limit is 0. The Lab keeps drawing every sample. Its possible saving in RenderThread time was not measured, because the rule was already failed.
 
-**B.** Seven tests for B1 to B5, B6 by the unchanged geometry tests. Changing "beyond the limit" to "on or beyond", and swapping the edges, each make tests fail. On the tablet: Lab, Drift + 50 Hz with high-pass: white bars on exactly the cut pleth peaks; Saturated: purple band, no white bar. The mark is at least 6 px wide, so a single sample is visible; the mark is then wider than the time it stands for. If the buffer for bands and marks is full, marks are dropped, bands are not.
+**B.** Seven tests for B1 to B5 in the Lab and stress drawing, B6 by the unchanged geometry tests. The Filters screen has its own small drawing code for the mark, without a unit test; it was seen on the tablet only in the calibrated view with Amplitude x2, not in the normal view. Changing "beyond the limit" to "on or beyond", and swapping the edges, each make tests fail. On the tablet: Lab, Drift + 50 Hz with high-pass: white bars on exactly the cut pleth peaks; Saturated: purple band, no white bar. The mark is at least 6 px wide, so a single sample is visible; the mark is then wider than the time it stands for. If the buffer for bands and marks is full, marks are dropped, bands are not.
 
 **C.** Band in the normal and the calibrated view, for ECG and Resp seen on the tablet. With the default ECG and Resp filters it covers the whole filtered picture, as announced.
 
@@ -110,15 +110,15 @@ Only with the app's own requested orientation behind a benchmark option. The tab
 
 | Drawing | Hardware: columns over 1 row (max), columns without ink | Same in software | RenderThread ms per frame |
 |---|---|---|---|
-| Every sample, smooth | 1,399 (5), 478 missing | 0, 0 | 265 |
-| Reduced (Smooth, today) | 1,493 (3), 0 | 37 (2), 0 | 86 |
+| Every sample, smooth | 1,399 (5), 478 | 0, 0 | 264 |
+| Reduced (Smooth, today) | 1,493 (3), 0 | 37 (2), 0 | 89 |
 | Hairline | 27,433 (13), 0 | 26,608 (11), 111 | 6 |
-| D without smoothing | 3,512 (7), 0 | 5,224 (7), 0 | 475 |
+| D without smoothing | 13,398 (12), 0 | 11,607 (11), 119 | 10 |
 | D with smoothing | 3,512 (7), 0 | 5,224 (7), 0 | 475 |
 
-The hardware column mixes two things: the line style and the different edge smoothing of hardware and software. Even the reduced line, close in software, has 1,493 columns there, mostly edge smoothing. Hairline is fast but up to 13 rows shorter at peaks, so it is a choice for speed, not for shape.
+The hardware column mixes two things: the line style and the different edge smoothing of hardware and software. Even the reduced line, close in software, has 1,493 columns there, mostly edge smoothing. D without smoothing is fast and closer than Hairline, but still up to 12 rows off; with smoothing it costs five times today's drawing. Hairline is a choice for speed, not for shape.
 
-**Comparison with 45e4d11.** Three runs each, in the frozen order. All samples accounted for, no late, no overflow in all 42 runs. Battery 30 to 31 °C, thermal status 0. Columns with three numbers show each run; "p50 / p95 / max" are medians of p50 and p95 and the largest maximum, in ms.
+**Comparison with 45e4d11.** Three runs each, in the frozen order. All samples accounted for, no late, no overflow in all 48 runs. Battery 30 to 31 °C, thermal status 0. Columns with three numbers show each run; "p50 / p95 / max" are medians of p50 and p95 and the largest maximum, in ms.
 
 | Scene | APK | Updates of 151 | Updates/s; from 6 s on | Delay p95 ms | Drawing p50 / p95 / max | Between updates p50 / p95 / max | RenderThread ms | PSS after, MB |
 |---|---|---|---|---|---|---|---|---|
@@ -136,8 +136,10 @@ The hardware column mixes two things: the line style and the different edge smoo
 | S6 | new | 151, 151, 151 | 10.0; 10.0 | 31, 30.1, 27.4 | 4.8 / 9.8 / 24.3 | 106 / 111.5 / 158.9 | 22.3, 21.5, 20.2 | 112, 112, 109 |
 | S7 | old | 123, 122, 124 | 8.0; 7.2 | 231.7, 226.3, 229.8 | 87 / 142.3 / 156.5 | 119.7 / 169.1 / 182 | 99.5, 100.9, 100.7 | 139, 140, 144 |
 | S7 | new | 122, 123, 124 | 8.0; 7.1 | 233, 240.7, 227.6 | 84 / 141.9 / 174.1 | 119.3 / 167.3 / 199.3 | 101.6, 100.7, 99.4 | 160, 160, 150 |
+| S7 scroll | old | 117, 117, 116 | 7.6; 6.4 | 246.0, 257.9, 251.6 | 96.1 / 150.9 / 166.5 | 127.8 / 176.3 / 191.8 | 104.4, 103.7, 104.2 | 115, 118, 135 |
+| S7 scroll | new | 116, 116, 117 | 7.6; 6.3 | 248.2, 249.1, 249.0 | 95.7 / 148.9 / 179.1 | 125.8 / 175.7 / 204.4 | 104.5, 105.0, 104.3 | 116, 134, 134 |
 
-Q1 to Q4 pass. Q5: S7 is unchanged at 8 updates/s (7.1 with a full window). Its PSS was 150 to 160 MB against 139 to 144 MB before; there is no limit for S7 and equal runs scatter by up to 20 MB, but all three new runs are higher, so a small real increase is possible.
+Q1 to Q4 pass. Q5: S7 is unchanged at 8 updates/s (7.1 with a full window). Its PSS was 150 to 160 MB against 139 to 144 MB before; there is no limit for S7 and equal runs scatter by up to 20 MB, but all three new runs are higher, so a small real increase is possible. S7 in scroll was added after the protocol, in the same order and without a limit: 7.6 updates/s (6.3 to 6.4 with a full window) in both versions, PSS alike.
 
 **Soak: pass.** 15 minutes, 12 x 1,000 Hz, Smooth, sweep, display filter on (high-pass, 50 Hz notch and low-pass of the ECG profile), started and watched by the workflow, not stopped.
 
@@ -151,11 +153,26 @@ Q1 to Q4 pass. Q5: S7 is unchanged at 8 updates/s (7.1 with a full window). Its 
 | PSS at 2 min; 3 to 14 min; the app's own report at the end | 121; 118 to 123; 138 MB |
 | Battery; thermal status | 30.4 to 30.9 °C, 100 %, on USB power; 0 |
 
-The running screen does not show the lag. It was therefore derived from the number of updates (never more than 5 of 10 per second behind), for the first 8 minutes only afterwards; the final report gives the largest lag of the whole run. Screenshots at 9, 11 and 13 minutes have no hole. On USB power at full charge this says nothing about battery use.
+The running screen does not show the lag. It was therefore derived from the number of updates (never more than 6 updates, 0.6 s, behind), for the first 8 minutes only afterwards; the final report gives the largest lag of the whole run. Screenshots at 9, 11 and 13 minutes have no hole. On USB power at full charge this says nothing about battery use.
 
 **Rotation.** The app asked for landscape and portrait itself (benchmark option `--es orientation`); the tablet's rotation setting was 0 before and after. The Lab starts and draws correctly in both. In landscape the plots are only about 55 px high, hard to read. Each orientation was a fresh start: turning during a run was not tested.
 
 **Tests.** JVM 495, 0 failed, 7 skipped (before: 488, 0, 7; the skipped ones need local data). RasterProbe as in the previous milestone: 3 columns over the strict limit without and 4 with interference, still a failure of that limit for the reduced line on the stress screen.
+
+# Evidence files
+
+In `evidence/rendering-integrity`, not in the repository.
+
+| Claim | Files |
+|---|---|
+| Hole on the screen, hardware and software layer | base-12x1000-full0 to 2.png, base-12x1000-software_view0 to 2.png |
+| Lab without holes, before and after | base-lab-*.png, new-lab-*.png |
+| White edge marks; saturated without them | ci-lab-clip.png, ci-lab-sat.png |
+| Filters band and marks | ci-filt-ecg.png, ci-filt-resp.png, ci-filt-cal.png, ci-filt-final.png |
+| Soak | soak-9, 11, 13 and soak-end.png, soak.json |
+| Rotation | rot-land.png, rot-port.png |
+| Stages, causes, sizes, A, D | hw-all.txt, hw-ablate-fresh.txt, hw-lab.txt, hw-rasterlab.txt, hw-s7.txt, raster-final.txt |
+| Comparison | runs.json |
 
 # Limits
 
@@ -169,7 +186,8 @@ The running screen does not show the lag. It was therefore derived from the numb
 - The code for candidates A and B was written before this protocol was committed; nothing had been measured with it.
 - The first results for Filters were drawn with a wrong paint (filled instead of stroked) and the first Lab raster result compared the ECG three times. Both were fixed and repeated; only the repeated numbers are used.
 - The first probe run of D ended after the first drawing, because the replay clock cannot go back. It was rerun with one replay per drawing and fewer moments (5). The rule was not changed.
-- The comparison used the APK with sha256 38d8d176…1f80. Afterwards only the probe file changed.
+- "Without smoothing" was first drawn with smoothing, because a new Paint has it switched on by default on this Android version. The cause test and D were repeated with the flag set. This changed the text about the cause and the cost of D, not the decision about D.
+- The comparison and the soak used the APK with sha256 38d8d176…1f80. Afterwards the probe file changed, and the normal Filters plot now clips at its edge (one word). The final APK is c6e2f57e…6d5b. Its Filters picture differs from the earlier one in 961 pixels; the status bar clock also changed.
 
 # Who did what
 

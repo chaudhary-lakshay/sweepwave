@@ -370,10 +370,10 @@ object HardwareProbe {
     private fun lineCase(n:Int,aa:Boolean,width:Float,calls:Int,tag:String) {
         val h=600
         val trace=colors[0]
-        val paint=if(aa)Paint(Paint.ANTI_ALIAS_FLAG)else Paint()
+        val paint=Paint().apply{isAntiAlias=aa}
         paint.strokeWidth=width
         paint.strokeCap=Paint.Cap.BUTT
-        val rectPaint=Paint().apply{color=bg}
+        val rectPaint=Paint().apply{color=bg;isAntiAlias=false}
         val chunk=n/calls
         fun drawAll(c:Canvas) {
             var from=0
@@ -516,10 +516,10 @@ object HardwareProbe {
         val bitmap=Bitmap.createBitmap(W,h,Bitmap.Config.ARGB_8888)
         val sw=IntArray(W*h)
         val hw=IntArray(W*h)
-        val paint=if(o.aa)Paint(Paint.ANTI_ALIAS_FLAG)else Paint()
+        val paint=Paint().apply{isAntiAlias=o.aa}
         paint.strokeWidth=o.width
         paint.strokeCap=Paint.Cap.BUTT
-        val rectPaint=Paint().apply{color=bg}
+        val rectPaint=Paint().apply{color=bg;isAntiAlias=false}
         fun drawAll(c:Canvas) {
             for(i in rows.indices) {
                 paint.color=if(o.oneColor)colors[0] else colors[i%colors.size]
@@ -611,13 +611,14 @@ object HardwareProbe {
     }
 
     /** part "ablate": raw lines of one 12 x 1,000 Hz ECG scene, differences one by one. */
-    private fun ablateCases():String {
+    private fun ablateCases(only:String=""):String {
         val n=12
         val chs=(1..n).map { channel("A$it",SignalKind.ECG,1000L) }
         val scene=Scene(plan(chs),null,75,ViewMode.SWEEP)
         var cases=0
         var failed=0
         fun guarded(name:String,body:()->Unit) {
+            if(!name.startsWith(only))return
             cases++
             try{body()}catch(t:Throwable) { failed++;Log.e(TAG,"ablate $name failed",t) }
         }
@@ -781,7 +782,8 @@ object HardwareProbe {
         // Candidate d/e: the same pieces drawn twice, half a pixel apart in y, then the
         // erase and head overlays exactly as WaveformPainter draws them.
         fun customDraw(aa:Boolean):(Canvas,DrawLease)->Unit = { c,lease ->
-            val p=if(aa)Paint(Paint.ANTI_ALIAS_FLAG)else Paint()
+            // A new Paint may already have anti-aliasing on, so it is set explicitly.
+            val p=Paint().apply{isAntiAlias=aa}
             p.strokeWidth=0f
             for(i in 0 until n) {
                 val lines=FloatArray(caps[i]*4)
@@ -910,9 +912,11 @@ object HardwareProbe {
     @Synchronized
     fun run(part:String="all"):String {
         // New parts run alone; "all" keeps the cases below unchanged.
+        Log.i(TAG,"default Paint isAntiAlias=${Paint().isAntiAlias}")
         if(part=="count")return countCases()
         if(part=="pleth")return plethCases()
-        if(part=="ablate")return ablateCases()
+        // "ablate:a14" runs one case alone: cases in one process influence each other.
+        if(part.startsWith("ablate"))return ablateCases(part.substringAfter(":",""))
         if(part=="s7")return s7Cases()
         if(part=="rasterlab") { val r=RasterProbe.runLab(); Log.i(TAG,r); return r }
         var cases=0
