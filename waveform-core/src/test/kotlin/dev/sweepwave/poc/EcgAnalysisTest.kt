@@ -23,6 +23,10 @@ import dev.sweepwave.poc.session.Control
 import dev.sweepwave.poc.session.Outcome
 import dev.sweepwave.poc.session.FrameMeta
 import dev.sweepwave.poc.session.ReplaySession
+import dev.sweepwave.poc.signal.FilterStage
+import dev.sweepwave.poc.signal.Response
+import dev.sweepwave.poc.source.Fault
+import dev.sweepwave.poc.source.FaultKind
 import dev.sweepwave.poc.time.ManualClock
 import dev.sweepwave.poc.time.MonotonicClock
 import dev.sweepwave.poc.time.NS_PER_SECOND
@@ -1159,5 +1163,78 @@ class EcgAnalysisTest {
         } finally {
             assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
         }
+    }
+
+    // ---------- 26. R2: a live session, with and without a display filter ----------
+
+    @Test fun r2LiveSessionGivesTheSameAnalysisWithAndWithoutAFilter() {
+        // One DROP in chunk 3 (a 100 ms chunk of 36 or 37 samples): the
+        // missing slot refuses window 0 (start 0 s) at the gate.
+        val faults = listOf(Fault("ecg", 3, FaultKind.DROP))
+        data class Run(
+            val windows: List<List<Long>>,   // raw value bits of every window seen
+            val outputs: List<List<Long>>,   // what the detector returned per window
+            val refusals: List<String>,      // gate refusals, in order
+            val accepted: Long,
+            val rejected: Long,
+            val owned: Long,
+        )
+        fun run(filtered: Boolean): Run {
+            val windows = CopyOnWriteArrayList<List<Long>>()
+            val outputs = CopyOnWriteArrayList<List<Long>>()
+            val refusals = CopyOnWriteArrayList<String>()
+            val a = EcgAnalysis("ecg",
+                preparer = { snap, start ->
+                    val r = EcgWindowPreparer.prepare(snap, start)
+                    if (r is RejectedEcgWindow) refusals += "$start:${r.reason}"
+                    r
+                },
+                detector = { w ->
+                    val v = w.copyValues()
+                    windows += v.map { it.toRawBits() }
+                    // A fake model: one number over all samples of the window
+                    // (their sum, as bits), mapped into the owned span so the
+                    // detection stays inside the window.
+                    val det = w.startNs + 3 * NS_PER_SECOND +
+                        v.sum().toRawBits() % NS_PER_SECOND
+                    outputs += listOf(det)
+                    listOf(det)
+                })
+            val clock = Clock()
+            val s = ReplaySession(plan(), clock, seed = 17, faults = faults, analysis = a)
+            try {
+                if (filtered) {
+                    // 0.5 Hz high-pass on the ECG channel, before START.
+                    val hp = listOf(FilterStage(Response.HIGH_PASS, 0.5))
+                    assertEquals(Outcome.APPLIED,
+                        s.setDisplayFilters(mapOf("ecg" to hp)).await(3000))
+                }
+                start(s)
+                // 23 s record: windows 0, 1, 2 are due; window 0 carries the
+                // dropped slot and is refused: accepted 2, refused 1.
+                advance(s, clock, 24_000)
+                waitFor("due 3, accepted 2, refused 1") {
+                    a.stats.due == 3L && a.stats.accepted == 2L && a.stats.rejected == 1L
+                }
+                assertBalanced(a.stats, "R2 filtered=$filtered")
+                return Run(windows.toList(), outputs.toList(), refusals.toList(),
+                    a.stats.accepted, a.stats.rejected, a.stats.ownedDetections)
+            } finally {
+                assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+            }
+        }
+        val plain = run(false)
+        val filtered = run(true)
+        assertTrue("At least one window must be analysed in each run",
+            plain.accepted >= 1 && filtered.accepted >= 1)
+        assertTrue("The DROP fault must refuse a window", plain.refusals.isNotEmpty())
+        assertEquals("The same refusals", plain.refusals, filtered.refusals)
+        // The same windows, in the same order, with bit-identical samples.
+        assertEquals("The same windows", plain.windows, filtered.windows)
+        // The same analysis results, as the outputs of the detector.
+        assertEquals("The same outputs", plain.outputs, filtered.outputs)
+        assertEquals("The same accepted count", plain.accepted, filtered.accepted)
+        assertEquals("The same rejected count", plain.rejected, filtered.rejected)
+        assertEquals("The same owned detections", plain.owned, filtered.owned)
     }
 }

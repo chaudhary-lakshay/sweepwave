@@ -395,4 +395,34 @@ class DisplayTraceTest {
                 s.setDisplayFilters(mapOf("ecg" to lp(5.0))).await(100))
         }
     }
+
+    // ---------- R2 in a stopped session: the filter applies, then a WARMUP frame ----------
+
+    @Test fun r2StoppedSessionAppliesTheFilterAndStartsWithAWarmupFrame() {
+        val c = Clock()
+        val s = ReplaySession(ReplayPlan(listOf(RegularChannel("ecg", SignalKind.ECG, "mV",
+            RegularTimeline(SampleRate(100), 0, 501)))), c)
+        try {
+            val a = s.attach(sessionView())
+            assertEquals(Outcome.APPLIED, s.submit(Control.STOP).await(3000))
+            assertEquals(EngineState.STOPPED, s.status().state)
+            // A 0.5 Hz high-pass while stopped: applied, state and error stay.
+            val stages = listOf(FilterStage(Response.HIGH_PASS, 0.5))
+            assertEquals(Outcome.APPLIED, s.setDisplayFilters(mapOf("ecg" to stages)).await(3000))
+            assertEquals(EngineState.STOPPED, s.status().state)
+            assertNull(s.status().error)
+            assertEquals(Outcome.APPLIED, s.submit(Control.START).await(3000))
+            c.ms(700)
+            // A frame with a WARMUP span arrives; the filter settles for
+            // hundreds of samples at this rate, so the span is open.
+            waitFor {
+                val l = s.acquire(a) ?: return@waitFor false
+                l.use {
+                    (0 until it.spanCount(0)).any { k -> it.span(0, k).kind == SampleQuality.WARMUP }
+                }
+            }
+        } finally {
+            assertEquals(CloseOutcome.CLOSED, s.requestShutdown().await(6000).outcome)
+        }
+    }
 }
