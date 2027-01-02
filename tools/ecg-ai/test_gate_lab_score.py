@@ -371,8 +371,9 @@ class TestChallenge(unittest.TestCase):
                     if acc.get(tag) is not None:
                         self.assertLessEqual(acc[tag]["kept"],
                                              acc["windows"])
-                if key[0] == "gap" and acc.get("r") is not None:
-                    self.assertEqual(acc["r"]["kept"], 0)
+                if key[0] == "gap":
+                    for tag in ("r", "h"):
+                        self.assertEqual(acc[tag]["kept"], 0)
 
 
 class TestRowsRecord(unittest.TestCase):

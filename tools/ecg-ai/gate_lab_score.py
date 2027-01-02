@@ -430,10 +430,8 @@ def challenge_record(task):
                         continue
                     if tag == "h" and h is None:
                         continue
-                    if tag == "orig":
+                    if tag == "orig" or m0 is None:
                         res, m2 = res0, m0
-                    elif m0 is None:
-                        continue
                     else:
                         res, m2 = gl.decide_from(m0, t=vt, h_ms=vh)
                     slot = acc.setdefault(tag, {"kept": 0, "false": 0,
