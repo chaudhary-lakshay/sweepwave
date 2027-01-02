@@ -3,6 +3,7 @@ package dev.sweepwave.poc
 import dev.sweepwave.poc.api.*
 import dev.sweepwave.poc.geometry.*
 import dev.sweepwave.poc.source.GeneratedSample
+import dev.sweepwave.poc.source.SyntheticArtifacts
 import dev.sweepwave.poc.source.SyntheticSignal
 import dev.sweepwave.poc.store.SnapshotBuffer
 import dev.sweepwave.poc.store.TraceStore
@@ -242,15 +243,16 @@ class LineReducerTest {
 
     // --- real planner scenes ---
 
-    private fun ecgScene(): Pair<RegularChannel, dev.sweepwave.poc.store.TraceStore> {
+    private fun ecgScene(artifacts: SyntheticArtifacts? = null): Pair<RegularChannel, dev.sweepwave.poc.store.TraceStore> {
         val channel = RegularChannel("ecg-real", SignalKind.ECG, "mV",
             RegularTimeline(SampleRate(1000), 0, 9000))
         val store = TraceStore(channel, 9100)
-        val sig = SyntheticSignal(7)
+        val sig = SyntheticSignal(7, artifacts)
         for (i in 0 until 9000) {
             val s = sig.sample(channel, i.toLong())
             val q = when (i) {
                 in 7000..7049 -> SampleQuality.MISSING // one DROP chunk
+                5000 -> SampleQuality.MISSING // one single slot at 5.000 s
                 in 3400..3419 -> SampleQuality.INVALID // one INVALID fault
                 else -> s.quality
             }
@@ -259,8 +261,8 @@ class LineReducerTest {
         return channel to store
     }
 
-    private fun planReal(mode: ViewMode, wm: Long): GeometryFrame {
-        val (_, store) = ecgScene()
+    private fun planReal(mode: ViewMode, wm: Long, artifacts: SyntheticArtifacts? = null): GeometryFrame {
+        val (_, store) = ecgScene(artifacts)
         val vp = Viewport(mode, 1134, 75, 6 * NS_PER_SECOND, -0.6, 0.8,
             if (mode == ViewMode.SWEEP) 100_000_000L else 0L, 0L)
         val snap = store.visibleSnapshot(vp.lowerTime(wm), wm, SnapshotBuffer(9100))
@@ -290,17 +292,61 @@ class LineReducerTest {
     }
 
     @Test fun realPlannerSweepAndScroll() {
+        val variants = listOf(null, SyntheticArtifacts(0.5, 0.15, 50.0, 0.06))
         for (mode in listOf(ViewMode.SWEEP, ViewMode.SCROLL)) {
-            val frame = planReal(mode, 8_500_000_000L)
-            val lines = linesOf(frame)
-            val original = lines.copyOf()
-            val touchedBefore = touchedColumns(original, original.size, 1134)
-            val (red, m) = reduce(lines)
-            check(original, original.size, red, m)
-            val touchedAfter = touchedColumns(red, m, 1134)
-            assertArrayEquals("touched columns $mode", touchedBefore, touchedAfter)
-            assertTrue("output $m not below input/2 ($mode)", 2 * m < original.size)
+            for (artifacts in variants) {
+                val frame = planReal(mode, 8_500_000_000L, artifacts)
+                val lines = linesOf(frame)
+                val original = lines.copyOf()
+                val touchedBefore = touchedColumns(original, original.size, 1134)
+                val (red, m) = reduce(lines)
+                check(original, original.size, red, m)
+                val touchedAfter = touchedColumns(red, m, 1134)
+                assertArrayEquals("touched columns $mode", touchedBefore, touchedAfter)
+                assertTrue("output $m not below input/2 ($mode)", 2 * m < original.size)
+                // Single missing slot 5000 (5.000 s, neighbours 4.999 and 5.001 s).
+                // x by hand: SWEEP 5.0/6.0*1134 = 945.0; SCROLL left edge 2.5 s, (5.0-2.5)/6.0*1134 = 472.5.
+                val x = if (mode == ViewMode.SWEEP) 945.0f else 472.5f
+                var endsLeft = false; var startsRight = false
+                for (i in 0 until m step 4) {
+                    val lo = minOf(red[i], red[i + 2]); val hi = maxOf(red[i], red[i + 2])
+                    // No reduced segment covers the missing x in its interior.
+                    assertFalse("segment over missing x $mode", lo < x && hi > x)
+                    val dLeft = x - hi; val dRight = lo - x
+                    if (dLeft > 0f && dLeft < 0.3f) endsLeft = true
+                    if (dRight > 0f && dRight < 0.3f) startsRight = true
+                }
+                assertTrue("no segment ends within 0.3 px left of the missing x ($mode)", endsLeft)
+                assertTrue("no segment starts within 0.3 px right of the missing x ($mode)", startsRight)
+            }
         }
+    }
+
+    @Test fun sparseSignalKeepsEveryVertexAboveTolerance() {
+        // 50 Hz over 6 s on 1134 px: x step 1134/300 = 3.78 px.
+        val step = 3.78f
+        val a = FloatArray(300 * 4)
+        for (s in 0 until 300) {
+            val x0 = s * step; val x1 = (s + 1) * step
+            // y alternates 30 and 40: every vertex is far above the tolerance.
+            val y0 = if (s % 2 == 0) 30f else 40f
+            val y1 = if (s % 2 == 0) 40f else 30f
+            a[s * 4] = x0; a[s * 4 + 1] = y0; a[s * 4 + 2] = x1; a[s * 4 + 3] = y1
+        }
+        val (red, m) = reduce(a)
+        assertEquals(a.size, m)
+        assertArrayEquals(a, red, 0f)
+        // Second 300-segment line, same step, smooth sine of amplitude 20; oracle only.
+        val n = 300
+        val b = FloatArray(n * 4)
+        for (i in 0 until n) {
+            val x0 = i * step; val x1 = (i + 1) * step
+            val y0 = 50f + 20f * sin(2.0 * Math.PI * i / n)
+            val y1 = 50f + 20f * sin(2.0 * Math.PI * (i + 1) / n)
+            b[i * 4] = x0; b[i * 4 + 1] = y0.toFloat(); b[i * 4 + 2] = x1; b[i * 4 + 3] = y1.toFloat()
+        }
+        val (redB, mB) = reduce(b)
+        check(b, b.size, redB, mB)
     }
 
     @Test fun consecutiveSweepWatermarksKeepOldDataStable() {

@@ -110,33 +110,39 @@ App 5a9ca70 (sha256 af909ce2…0697), 42 runs of 15 s, A B B A A B per scenario,
 | P5 | **pass**: PSS after the run is lower in B or equal within 0.4 MB. PSS moves by up to 20 MB between equal runs |
 | P6 | **misses 10 updates/s**: S7 posts 124 or 125 of 151, 8.1 per second, 7.3 with a full window (A: 4.0 and 2.7), drawing p95 139.6 ms. 50 Hz interference leaves few pieces to merge |
 
-With a full window the reduction turns 5,700 line pieces per 1,000 Hz ECG channel into about 330. It costs about 2.5 ms per update for 12 channels on the worker thread. Planning on the owner thread is unchanged and is now the largest part of the app's work after the RenderThread.
+With a full window the reduction turns 5,700 line pieces per 1,000 Hz ECG channel into about 330. It costs about 2.5 ms per update for 12 channels on the worker thread. The owner thread (making, storing and planning the samples) is unchanged and now uses about as much CPU as the RenderThread: 4.4 against 4.0 s in an 11 s profile run.
+
+Presentation times of the surface layer, one profile run each, p50/p95 in ms (the only numbers here that go beyond "posted"; still not a measurement of the panel): S2 317/391 before, 100/167 after; S3 333/400 before, 83/167 after; S1 100/133 before and after.
 
 ## Equivalence
 
-- E1 to E7 pass (LineReducerTest, 9 tests). Broken copies of the reducer (tolerance doubled, y not compared at a joint, no 32 px blocks, last piece of a chain lost) each fail at least one test. The block test did not catch its broken copy at first; its signal was changed from noise to a smooth curve.
+- E1 to E7 pass (LineReducerTest, 10 tests), the real-planner test with the plain signal and with drift and 50 Hz interference. The single missing slot of E5, the sparse signal of E7 and the interference were missing in the first version of the tests; they were added after the device block and passed without a change to the reducer. Broken copies of the reducer (tolerance doubled, y not compared at a joint, no 32 px blocks, last piece of a chain lost) each fail at least one test. The block test did not catch its broken copy at first; its signal was changed from noise to a smooth curve.
 - Software raster, 3 pictures of 1134 x 75 (sweep at 5.8 and 8.5 s, scroll at 8.5 s; dropped, invalid and clipped parts): no ink in an empty column and none missing in 3,389 columns.
 - **The frozen column limit fails:** 3 columns on steep flanks differ by 2 rows instead of at most 1. 878 columns (26 %) differ by 1 row, 3 have strong ink in only one picture.
-- The second measure, fixed after that failure, passes: of 20,550 strong pixels none is without a strong pixel of the other picture within 1 px.
+- The same pictures with drift and 50 Hz interference: no ink in an empty column, **4 columns differ by 2 rows (fails too)**, 776 by 1 row, 0 with strong ink in only one picture.
+- The second measure, fixed after the first failure, passes: of 20,550 strong pixels (40,301 with interference) none is without a strong pixel of the other picture within 1 px.
 - On the screen the reduced line looks a little brighter and thinner than today's, which is dull where many short pieces meet.
 
 ## Found on the way: the full drawing leaves out parts of a trace
 
-Screenshots of A show a hole of about 95 px (0.5 s) in one channel, at another place in each run, with no fault planned and every sample accounted for. Counted with a script, as columns where one channel has no trace and at least 8 others do:
+Screenshots of A show a hole of about 95 px (0.5 s) in one channel, with no fault planned and every sample accounted for. In sweep it moves from one screenshot to the next; in scroll it stayed at the same place of the screen in all four. Counted with a script, as columns where one channel has no trace and at least 8 others do:
 
-| Screenshots | A | B |
+| Screenshots with a hole | A | B |
 |---|---|---|
-| S2, 12 x 1,000 Hz, sweep | 5 of 5 with a hole | 0 of 5 |
-| S3, scroll | 4 of 4 | 0 of 4 |
-| S4, mixed rates | 1 of 4 (81 px) | 0 of 4 |
-| S7, interference | not taken | 0 of 4 |
-| S2, Hairline | | 0 of 4 |
+| S2, 12 x 1,000 Hz, sweep | 5 of 5 (2 runs) | 0 of 5 (2 runs) |
+| S3, scroll | 4 of 4 (1 run) | 0 of 4 (1 run) |
+| S4, mixed rates | 1 of 4 (1 run, 81 px) | 0 of 4 (1 run) |
+| S7, interference, sweep | 2 of 6 (1 run) | 0 of 22 (4 runs) |
+| S7 in scroll | not taken | 0 of 6 (1 run) |
+| S2, Hairline | 0 of 4 (1 run) | |
 
-The app hands over every line piece and the software raster shows none missing, so the loss is after drawLines, in Android's drawing on this tablet. The exact cause is not known, and a screenshot is not a photo of the panel. It looks like missing data but has no band. This was there before this work and was not noticed. The stress screen says so under "Smooth, every sample". B is safer only because it draws few pieces; a limit at which the loss starts was not measured.
+In S4 B the script also marks one column of the 125 Hz channel, always the one left of the head line: its last sample is 4 ms before the watermark. This is right and not a hole.
+
+Hairline uses the same planner, the same copy and the same draw call with every line piece and shows no hole. This points to Android's drawing of wide smoothed strokes on this tablet, not to the samples or the planner. The exact cause is not known, and a screenshot is not a photo of the panel. It looks like missing data but has no band. This was there before this work and was not noticed. The stress screen says so under "Smooth, every sample". B is safer only because it draws few pieces; a limit at which the loss starts was not measured.
 
 ## Final app
 
-The app with that added sentence, installed on the tablet: sha256 6dd6f505…8af7, no ECG files. One run each: S1 151 of 151, drawing p95 9.9 ms; S2 151 of 151, p95 10.6 ms, RenderThread 33.6 ms; S5 151 of 151, p95 9.8 ms. All samples as planned. JVM tests 487, 0 failures, 7 skipped.
+The drawing code is that of 5a9ca70; added are that sentence on the stress screen and the interference part of the raster probe. Installed on the tablet: sha256 41891bcc…88f0, no ECG files. One run each: S1 151 of 151, drawing p95 5.0 ms, RenderThread 35.1 ms; S2 151 of 151, p95 9.9 ms, RenderThread 34.0 ms. All samples accounted for. JVM tests 488, 0 failures, 7 skipped. The Python tests were not run; nothing there changed.
 
 ## Deviations
 

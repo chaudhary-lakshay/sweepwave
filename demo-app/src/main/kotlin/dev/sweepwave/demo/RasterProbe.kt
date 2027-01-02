@@ -173,8 +173,9 @@ object RasterProbe {
             }
             check(tiled.tilesRefreshed > 0 && tiled.tilesReused > 0) { "tile reuse not exercised" }
             Log.i(TAG,"opaque comparisons=7 refreshed=" + tiled.tilesRefreshed + " reused=" + tiled.tilesReused)
-            val ink=inkCheck()
-            return "PASS frames=$frames cursor=$cursor erasedColumns=$erased gapChecks=$gapChecks wrapChecks=$wrapChecks gridChecks=$gridChecks gridPixels=$gridPixels opaque=7 reused=" + tiled.tilesReused + ink
+            val ink=inkCheck(null)
+            val inkI=" interference:"+inkCheck(ReplayScenario.INTERFERENCE.artifacts)
+            return "PASS frames=$frames cursor=$cursor erasedColumns=$erased gapChecks=$gapChecks wrapChecks=$wrapChecks gridChecks=$gridChecks gridPixels=$gridPixels opaque=7 reused=" + tiled.tilesReused + ink + inkI
         } finally {
             gridProbe.clear();a.recycle();b.recycle()
             try{check(s.requestShutdown().await(6000).outcome==CloseOutcome.CLOSED)}
@@ -183,14 +184,14 @@ object RasterProbe {
     }
 
     /** Ink of REDUCED_AA against PAIRED_AA on a dense clipped ECG, sweep and scroll, in software. */
-    private fun inkCheck(): String {
+    private fun inkCheck(artifacts: SyntheticArtifacts?): String {
         val iw=1134; val ih=75
         val clock=AtomicLong()
         val c=RegularChannel("ink",SignalKind.ECG,"mV",RegularTimeline(SampleRate(1000),0,9001))
         // 100 ms chunks at 1,000 Hz: DROP at ordinals 50..52 (~5.0-5.3 s), INVALID at 80 (~8.0 s).
         val faults=listOf(Fault("ink",50L,FaultKind.DROP),Fault("ink",51L,FaultKind.DROP),
             Fault("ink",52L,FaultKind.DROP),Fault("ink",80L,FaultKind.INVALID,sampleCount=100))
-        val s=ReplaySession(ReplayPlan(listOf(c)),MonotonicClock{clock.get()},17,faults)
+        val s=ReplaySession(ReplayPlan(listOf(c)),MonotonicClock{clock.get()},17,faults,artifacts=artifacts)
         val a=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888)
         val b=Bitmap.createBitmap(iw,ih,Bitmap.Config.ARGB_8888)
         val px=IntArray(iw*ih);val qx=IntArray(iw*ih)
