@@ -106,9 +106,9 @@ Code 04070ed..488ca2a. Synthetic data only; no clinical meaning.
 
 ## JVM
 
-476 tests, 0 failures, 7 skipped (the same optional native and data tests as before): waveform-core 285, ecg-native 191. The Python tools are unchanged, 567 tests pass. S1 to S6, F1 to F7, R1, R3, R4, M1 and G1 pass. Of the existing tests only the three reservation numbers in CoreTest changed.
+478 tests, 0 failures, 7 skipped (the same optional native and data tests as before): waveform-core 287, ecg-native 191. The Python tools are unchanged, 567 tests pass. S1 to S6, F1 to F7, R1 to R4, M1 and G1 pass. Of the existing tests only the three reservation numbers in CoreTest changed.
 
-- R2 compares the prepared analysis windows (samples, limits, metrics) bit for bit with and without a filter, and the refusal of a filtered snapshot. It does not run a model, so it is narrower than the words "EcgAnalysis results" above.
+- R2 runs EcgAnalysis in a live session with a fake detector computed from all samples, with and without a filter: same windows bit for bit, same outputs, same refusals. No real model runs in this test.
 - Reservation: 4,887,077 bytes per 1000 Hz channel (was 3,806,978); 15,007,599 for 3 and 58,991,292 for 12 channels (was 46,030,104). Limit 67,108,864.
 - No JVM test covers waveform-android or the demo screens; they were built and checked on the tablet.
 
@@ -141,12 +141,12 @@ Where three runs gave different values, the last three rows show the largest (ti
 |---|---|
 | D1 | pass |
 | D2 | pass: 0 (limit 2) and 265 (limit 266) |
-| D3 | pass: median 20.8 ms (limit 26.2) and 472.1 ms (limit 531.1). With 12 channels the delay is 7% longer than the baseline in all runs |
+| D3 | pass: median 20.8 ms (limit 26.2) and 472.1 ms (limit 531.1). With 12 channels the delay is 5 to 7% longer than the baseline median in the three runs; the cause was not isolated |
 | D4 | pass, screenshots: all four states labelled, a gap across the sweep seam, settling band after gaps |
-| D5 | pass: Pause, Resume, Stop, Start, Restart, sweep and scroll, filter change while paused and running, scenario changes, Stop in a stress run; no crash recorded for the app |
+| D5 | pass: Pause, Resume, Stop, Start, Restart, sweep and scroll, filter change while paused and running, scenario changes, filter and view change while stopped and then Start, Stop in a stress run; no crash recorded for the app |
 | D6 | pass |
 
-D1 to D3, D6 and the labelled state, filter and seam pictures come from the final APK. The start, stop and pause checks ran on the build before ff68259, which differs only in drawing (axis range of the filtered pleth, label size).
+All results come from the final APK. Commits after 488ca2a change only tests and documents.
 
 12 channels of 1000 Hz did not keep up with 10 updates per second before this work and do not now: about six of ten updates are skipped. No sample is lost. Drawing takes the time.
 
@@ -163,9 +163,9 @@ D1 to D3, D6 and the labelled state, filter and seam pictures come from the fina
 - With the 0.05 Hz high-pass respiration needs 20.7 s to settle, so with gaps every 3.6 s it never leaves SETTLING. This is the rule, not a fault.
 - The settling rule is for the decay of the filter, 1% of the input range in the tested signals. It says nothing about the shape of a filtered ECG, which a 0.5 Hz high-pass changes also after settling.
 - The Filters screen shows settling values without a band; it only gives the number.
-- Rotation was not tested on the tablet, because that would change a device setting. No long run, no battery or thermal test, no measurement of when the panel shows a frame, and only one device.
+- Skipped: RasterProbe and plannerMicrobench. Rotation was not tested on the tablet, because that would change a device setting. No long run, no battery or thermal test, no measurement of when the panel shows a frame, and only one device.
 - SATURATED comes from the source or the scenario. The SDK does not detect saturation in values.
 
 ## Who did what
 
-Qwen 4 35B (Andorra) wrote the code and tests in tasks s1, s1r1, s2, s2r1, s3, s4, s5a, s345r1, s345r2, s5b, s6, s56r1, s56r2 and s7. Opus wrote this contract, the briefs and this report, reviewed and ran everything, and made small direct edits: one line in FilterSettlingTest, two removed `true` lines in DisplayTraceTest so that it really waits for the right frame, and in WaveformView the label colour (2 lines), the order of 2 lines and the label size.
+Qwen 4 35B (Andorra) wrote the code and tests in tasks s1, s1r1, s2, s2r1, s3, s4, s5a, s345r1, s345r2, s5b, s6, s56r1, s56r2, s7 and s8 (two added tests). Opus wrote this contract, the briefs and this report, reviewed and ran everything, and made small direct edits: one line in FilterSettlingTest, two removed `true` lines in DisplayTraceTest so that it really waits for the right frame, and in WaveformView the label colour (2 lines), the order of 2 lines and the label size.
