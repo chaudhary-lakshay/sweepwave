@@ -342,6 +342,7 @@ class StressActivity : ComponentActivity() {
                                 Text("Stroke",color=mint)
                                 Choice(STROKES,stroke){stroke=it}
                                 if(stroke==1)Text("Draws fewer line pieces. The line stays within a quarter of a pixel of every sample; the samples themselves are not changed.",color=muted)
+                                if(stroke==2)Text("For comparison. With many dense channels this is slow, and on the test tablet Android left short pieces of a trace out of the picture although no sample was missing.",color=muted)
                                 Text("View",color=mint)
                                 Choice(listOf("Sweep","Scroll"),if(scroll) 1 else 0){scroll=it==1}
                                 Text("Duration",color=mint)
