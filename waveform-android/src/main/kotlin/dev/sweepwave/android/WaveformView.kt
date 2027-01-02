@@ -198,6 +198,7 @@ internal class WaveformScene(
             if(profileEnabled)profLabelsGrid+=System.nanoTime()-channelStart
             if(showTrace)painters[i].draw(canvas,lease,i,paint,color,backgroundColor,showGrid)
             if(showTrace)drawSpans(canvas,lease,i,m.viewport.width,m.viewport.height)
+            if(showTrace)drawClips(canvas,lease,i,m.viewport.width,m.viewport.height)
             canvas.restore()
         }
         if(profileEnabled){
@@ -233,6 +234,29 @@ internal class WaveformScene(
             val text=spanLabels[sp.kind.ordinal]
             p.color=Color.rgb(236,242,248)
             if(p.measureText(text)+8f<=x1-x0)canvas.drawText(text,x0+4f,barHeight+p.textSize,p)
+        }
+    }
+
+    /** Solid bar on the axis edge over each run of drawn samples cut there; over the bands.
+     * Not part of WaveformPainter: pixel comparisons use the painter alone. */
+    private fun drawClips(canvas:Canvas,lease:DrawLease,channel:Int,width:Int,height:Int) {
+        val n=lease.clipCount(channel)
+        if(n==0)return
+        val p=spanPaint
+        p.color=SpanStyle.CLIP
+        val w=width.toFloat();val h=height.toFloat()
+        for(k in 0 until n) {
+            val c=lease.clip(channel,k)
+            var x0=c.x0;var x1=c.x1
+            // At least 6 px, centred on the run, kept inside the plot.
+            if(x1-x0<6f) {
+                val mid=(x0+x1)*0.5f
+                x0=mid-3f;x1=mid+3f
+            }
+            if(x0<0f){x1-=x0;x0=0f}
+            if(x1>w){x0-=x1-w;x1=w;if(x0<0f)x0=0f}
+            val y=if(c.above)0f else h-barHeight
+            canvas.drawRect(x0,y,x1,y+barHeight,p)
         }
     }
 }

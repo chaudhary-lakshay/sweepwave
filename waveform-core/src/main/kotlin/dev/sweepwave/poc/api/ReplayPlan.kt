@@ -18,7 +18,7 @@ object Reservation {
         val p = Math.addExact(rate.ceilSamples(600_000_000L), 2)
         val g = Math.addExact(Math.multiplyExact(4, c), 4)
         // Raw trace 9 * c, display trace 9 * c; 3 slots x 9 bytes per span entry
-        // (capacity c + 1) for no-data span buffers.
+        // (capacity c + 1) for no-data span buffers and clip marks.
         return 9 * c + 17 * p + 9 * c + 9 * c + 3 * 9 * g + 27 * (c + 1) + 16_384
     }
 }

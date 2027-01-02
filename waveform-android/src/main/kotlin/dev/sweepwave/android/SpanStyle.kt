@@ -19,4 +19,7 @@ object SpanStyle {
         SampleQuality.WARMUP -> "SETTLING"
         SampleQuality.VALID -> ""
     }
+    /** Clip mark colour: drawn samples beyond an axis limit are cut at the edge. */
+    val CLIP: Int = Color.rgb(245, 248, 252) // white
+    const val CLIP_LABEL = "Beyond axis"
 }

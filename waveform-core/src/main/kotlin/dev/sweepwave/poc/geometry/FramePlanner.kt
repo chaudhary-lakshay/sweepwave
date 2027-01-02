@@ -26,7 +26,8 @@ class GeometryFrame internal constructor(
     val spanCount: Int,
     private val spanX0: FloatArray,
     private val spanX1: FloatArray,
-    private val spanKind: ByteArray
+    private val spanKind: ByteArray,
+    val clipCount: Int
 ) {
     fun vertexAt(index: Int): Vertex {
         require(index in 0 until size)
@@ -35,6 +36,11 @@ class GeometryFrame internal constructor(
     fun spanAt(index: Int): NoDataSpan {
         require(index in 0 until spanCount)
         return NoDataSpan(spanX0[index], spanX1[index], SampleQuality.entries[spanKind[index].toInt()])
+    }
+    /** Clips live right after the bands in the shared span arrays; kind 1 = above. */
+    fun clipAt(index: Int): ClipSpan {
+        require(index in 0 until clipCount)
+        return ClipSpan(spanX0[spanCount+index], spanX1[spanCount+index], spanKind[spanCount+index].toInt() != 0)
     }
     /** Copy to caller-owned scratch arrays; no pooled buffer is exposed. */
     internal fun copyPrimitives(lines: FloatArray, points: FloatArray): Pair<Int,Int> {
@@ -120,6 +126,8 @@ object FramePlanner {
         val intervalCeil = (NS_PER_SECOND * timeline.rate.denominator + timeline.rate.numerator - 1) / timeline.rate.numerator
         require(viewport.durationNs <= 30 * NS_PER_SECOND - intervalCeil)
         planSpans(snapshot, watermarkNs, viewport, spans)
+        val bands = spans.size
+        planClips(snapshot, watermarkNs, viewport, spans)
         writer.reset()
         val lower = viewport.lowerTime(watermarkNs)
         val sweep = viewport.mode == ViewMode.SWEEP
@@ -164,7 +172,7 @@ object FramePlanner {
         }
         return GeometryFrame(identity,viewport,watermarkNs,snapshot.channel.id,head?.toFloat(),
             finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op,
-            spans.size,spans.x0,spans.x1,spans.kind)
+            bands,spans.x0,spans.x1,spans.kind,spans.size-bands)
     }
 
     /** Experimental timestamp-only variant; reference clipping and projection retained. */
@@ -176,6 +184,8 @@ object FramePlanner {
         val intervalCeil = (NS_PER_SECOND * timeline.rate.denominator + timeline.rate.numerator - 1) / timeline.rate.numerator
         require(viewport.durationNs <= 30 * NS_PER_SECOND - intervalCeil)
         planSpans(snapshot, watermarkNs, viewport, spans)
+        val bands = spans.size
+        planClips(snapshot, watermarkNs, viewport, spans)
         writer.reset()
         val lower = viewport.lowerTime(watermarkNs)
         val sweep = viewport.mode == ViewMode.SWEEP
@@ -222,7 +232,7 @@ object FramePlanner {
         }
         return GeometryFrame(identity,viewport,watermarkNs,snapshot.channel.id,head?.toFloat(),
             finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op,
-            spans.size,spans.x0,spans.x1,spans.kind)
+            bands,spans.x0,spans.x1,spans.kind,spans.size-bands)
     }
 
     /** Candidate: common uncut, in-range edges bypass general clipping.
@@ -237,6 +247,8 @@ object FramePlanner {
         val intervalCeil=(NS_PER_SECOND*timeline.rate.denominator+timeline.rate.numerator-1)/timeline.rate.numerator
         require(viewport.durationNs<=30*NS_PER_SECOND-intervalCeil)
         planSpans(snapshot,watermarkNs,viewport,spans)
+        val bands=spans.size
+        planClips(snapshot,watermarkNs,viewport,spans)
         writer.reset()
         val lower=viewport.lowerTime(watermarkNs)
         val sweep=viewport.mode==ViewMode.SWEEP
@@ -298,7 +310,7 @@ object FramePlanner {
         }
         return GeometryFrame(identity,viewport,watermarkNs,snapshot.channel.id,head?.toFloat(),
             finalMissing,historyUnavailable,writer.size,writer.x,writer.y,writer.op,
-            spans.size,spans.x0,spans.x1,spans.kind)
+            bands,spans.x0,spans.x1,spans.kind,spans.size-bands)
     }
 
     private fun drawEdge(at:Long,araw:Double,bt:Long,braw:Double,lower: Long,upper: Long,

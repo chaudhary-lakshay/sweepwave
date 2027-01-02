@@ -57,6 +57,12 @@ class DrawLease internal constructor(
     @Synchronized fun span(channel: Int, index: Int): NoDataSpan {
         check(!closed); return frames[channel].spanAt(index)
     }
+    @Synchronized fun clipCount(channel: Int): Int {
+        check(!closed); return frames[channel].clipCount
+    }
+    @Synchronized fun clip(channel: Int, index: Int): ClipSpan {
+        check(!closed); return frames[channel].clipAt(index)
+    }
     @Synchronized fun copyPrimitives(channel:Int, lines:FloatArray, points:FloatArray):Pair<Int,Int> {
         check(!closed);return frames[channel].copyPrimitives(lines,points)
     }
