@@ -114,6 +114,18 @@ class MainActivity:ComponentActivity() {
             } else android.util.Log.w("SweepHw","hw_probe needs API 29+")
             return
         }
+        if (BuildConfig.BUILD_TYPE=="benchmark" && intent.getBooleanExtra("rec_probe",false)) {
+            setContent { Text("Recording probe running") }
+            Thread {
+                val result=try{RecordingProbe.run(this)}catch(t:Throwable){
+                    android.util.Log.e("SweepRec","Probe failed",t)
+                    "FAIL "+t.message
+                }
+                android.util.Log.i("SweepRec",result)
+                runOnUiThread{setContent{Text(result)}}
+            }.start()
+            return
+        }
         if (BuildConfig.BUILD_TYPE == "benchmark") {
             android.util.Log.i("SweepConfig",
                 "mode=$scenario style=$traceStyle stress=$stress cursor=$cursorPlanner fast=$fastPlanner")
@@ -175,14 +187,20 @@ class MainActivity:ComponentActivity() {
     Column(Modifier.fillMaxSize().background(Color(0xFF101924)).safeDrawingPadding().padding(12.dp),
         verticalArrangement=Arrangement.spacedBy(6.dp)) {
         val context = androidx.compose.ui.platform.LocalContext.current
-        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("SweepWave Lab", Modifier.weight(1f), style=MaterialTheme.typography.titleLarge, color=Color(0xFFE2EBF4))
+        // FlowRow keeps the row readable on narrow (400 dp) screens.
+        FlowRow(Modifier.fillMaxWidth()) {
+            Text("SweepWave Lab", style=MaterialTheme.typography.titleLarge, color=Color(0xFFE2EBF4),
+                modifier=Modifier.align(androidx.compose.ui.Alignment.CenterVertically).padding(end=8.dp))
             TextButton(onClick = {
                 context.startActivity(android.content.Intent(context, FilterActivity::class.java))
             }) { Text("Filters") }
             TextButton(onClick = {
                 context.startActivity(android.content.Intent(context, StressActivity::class.java))
             }) { Text("Stress test") }
+            TextButton(onClick = {
+                context.startActivity(android.content.Intent(context, RecordingsActivity::class.java)
+                    .putExtra("rec_rotate", (context as? android.app.Activity)?.intent?.getBooleanExtra("rec_rotate", false) == true))
+            }) { Text("Recordings") }
         }
         Text("SYNTHETIC DATA • EDUCATIONAL ONLY",color=Color(0xFFFFCD83),style=MaterialTheme.typography.labelMedium)
         Text("Not for patient monitoring or diagnosis.",color=Color(0xFFB8C7D5),style=MaterialTheme.typography.bodySmall)
